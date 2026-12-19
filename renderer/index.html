@@ -2,84 +2,249 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>AK820 Offline Configurator</title>
+<title>AK820 Configurator</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header>
-  <h1>AK820 Offline Configurator</h1>
-  <p class="warn">Your board: <strong>0C45:80B1</strong>, Sonix AA/55 family (FF68 = commands, FF67 = screen). AA/55 reads are proven on your unit (full dump 2026-12-19). v0.4 enables exactly ONE write — lighting effect (cmd 23) — behind fresh-read + confirmation + echo + read-back verification. Remap/screen writes remain disabled. No firmware flashing, no factory reset.</p>
+  <div class="brand">
+    <div class="logo" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span></div>
+    <div>
+      <h1>AK820 Configurator</h1>
+      <p class="sub">Offline configurator for the Ajazz AK820 V2 Pro · unofficial, not affiliated with Ajazz</p>
+    </div>
+  </div>
+  <div class="connbox">
+    <div id="connStatus" class="conn disconnected">● Not connected</div>
+    <div id="deviceMeta" class="meta">Plug in USB-C (or 2.4GHz dongle) and connect. Close the official web driver first.</div>
+    <div class="row">
+      <button id="connectBtn" class="primary">Connect keyboard</button>
+      <button id="disconnectBtn" disabled>Disconnect</button>
+      <button id="refreshInfo" disabled>Refresh status</button>
+    </div>
+  </div>
 </header>
 
-<section id="discovery">
-  <h2>1. Find your keyboard (read-only)</h2>
-  <p>Connect by USB-C cable first (not Bluetooth). Close the official Ajazz web driver tab/app so nothing else holds the device.</p>
-  <label>Vendor ID (hex) <input id="vid" value="0C45" maxlength="4"></label>
-  <label>Product ID (hex, blank = any from this vendor) <input id="pid" value="80B1" maxlength="4"></label>
-  <button id="scan">Request device…</button>
-  <button id="granted">List previously granted devices</button>
-  <pre id="deviceOut">No device inspected yet.</pre>
-</section>
+<div id="gateBanner" class="banner hidden"></div>
 
-<section id="probe">
-  <h2>2. Passive listen + read-only config dump (FF68)</h2>
-  <p>Connect opens only the FF68 command collection. <strong>Passive listen</strong> sends nothing — press keys / turn the knob and watch for input reports.
-  <strong>Read device info</strong> sends one documented read query (<code>AA 10 …</code>, 64 bytes) and logs the reply; it changes no settings and writes nothing to flash.</p>
-  <button id="connectCmd">Connect FF68 command channel</button>
-  <button id="listen" disabled>Start passive listen</button>
-  <button id="devInfo" disabled>Read device info (AA 10)…</button>
-  <button id="readAll" disabled>Read ALL config (read-only dump)…</button>
-  <button id="copyLog" disabled>Copy log</button>
-  <pre id="probeOut">Not connected yet.</pre>
-</section>
-
-<nav>
-  <button data-tab="remap" class="tab active">Key remapping</button>
-  <button data-tab="rgb" class="tab">RGB lighting</button>
-  <button data-tab="screen" class="tab">Screen clock / GIF</button>
+<nav id="tabs">
+  <button data-tab="keys" class="tab active">Keys</button>
+  <button data-tab="lighting" class="tab">Lighting</button>
+  <button data-tab="perkey" class="tab">Per-key RGB</button>
+  <button data-tab="screen" class="tab">Screen</button>
+  <button data-tab="profiles" class="tab">Profiles &amp; backup</button>
+  <button data-tab="device" class="tab">Device &amp; log</button>
+  <button data-tab="about" class="tab">About</button>
 </nav>
 
-<section id="tab-remap" class="panel">
-  <h2>Key remapping</h2>
-  <p>81-key layout shell. Click a key to select it; assignment writing stays disabled in v0.4 — slot→key map is still a hypothesis (docs/slot-map-hypothesis.md); only the lighting write is enabled.</p>
-  <div id="keyboard"></div>
-  <p id="selectedKey">No key selected.</p>
-  <button disabled title="UNVERIFIED for AK820 V2 Pro">Apply remap (disabled — unverified)</button>
+<main>
+<section id="tab-keys" class="panel">
+  <div class="row spread">
+    <h2>Key remapping</h2>
+    <div class="row">
+      <label>Layer
+        <select id="layerSel"><option value="base">Base</option><option value="fn">Fn</option></select>
+      </label>
+      <button id="loadKeymap" disabled>Load from keyboard</button>
+      <button id="applyKeymap" class="primary" disabled>Apply remap…</button>
+      <button id="restoreKeymap" disabled>Restore original</button>
+      <button id="defaultKeymap" disabled>Factory defaults…</button>
+    </div>
+  </div>
+  <div id="slotGate" class="notice"></div>
+  <div id="keyboard" class="keyboard"></div>
+  <div class="grid2">
+    <div class="card">
+      <h3>Selected key</h3>
+      <p id="selectedKey">Click a key above.</p>
+      <label>Assign
+        <select id="assignSel"></select>
+      </label>
+      <div class="row mods">
+        <label><input type="checkbox" class="mod" value="ctrl"> Ctrl</label>
+        <label><input type="checkbox" class="mod" value="shift"> Shift</label>
+        <label><input type="checkbox" class="mod" value="alt"> Alt</label>
+        <label><input type="checkbox" class="mod" value="gui"> Win</label>
+      </div>
+      <div class="row">
+        <button id="stageAssign" disabled>Stage assignment</button>
+        <button id="stageDefault" disabled>Stage factory default</button>
+      </div>
+      <p class="hint">Staged changes are highlighted. Nothing is written until you Apply and confirm the before/after diff. Knob, Fn and tail slots are protected and can never be reassigned.</p>
+      <div id="stagedList" class="mono"></div>
+    </div>
+    <div class="card">
+      <h3>Slot-map verification wizard</h3>
+      <p class="hint">The slot→key layout is a hypothesis until verified on your unit. Remap writes stay locked until you verify at least 4 anchor keys. Two ways:</p>
+      <ol class="hint">
+        <li><strong>Official-driver diff (safest):</strong> capture a baseline here, change ONE key in the official web driver, come back, capture again — the changed slot is identified. Repeat for 4 anchors, then restore in the official driver.</li>
+        <li><strong>In-app test:</strong> we write F13 to the predicted slot for one key (gated + verified + auto-restore), you press that physical key in the test box and confirm F13 arrives.</li>
+      </ol>
+      <label>Anchor key <select id="anchorSel"></select></label>
+      <div class="row">
+        <button id="wizardBaseline" disabled>1. Capture baseline</button>
+        <button id="wizardDiff" disabled>2. Capture &amp; diff</button>
+        <button id="wizardTest" disabled>In-app F13 test…</button>
+      </div>
+      <label>Key test box <input id="keyTest" placeholder="Click here, press the anchor key"></label>
+      <div id="wizardStatus" class="mono"></div>
+      <button id="wizardReset">Reset verification</button>
+    </div>
+  </div>
 </section>
 
-<section id="tab-rgb" class="panel hidden">
-  <h2>RGB lighting (first enabled write — cmd 23 only)</h2>
-  <p>Connect the FF68 channel above first, wait ~5s after plugging in (firmware drops writes during its power-on animation), then
-  <strong>Read current effect</strong> to load the keyboard's live settings into these controls.
-  <strong>Apply</strong> re-reads fresh, shows exact before/after bytes for confirmation, writes once, verifies the echo and reads back.
-  Any mismatch closes the write gate automatically. <strong>Restore original</strong> writes back the pre-change effect the same safe way.</p>
-  <label>Effect mode <select id="effect"></select></label>
-  <label>Colour <input type="color" id="color" value="#ffffff"></label>
-  <label><input type="checkbox" id="rainbow"> Rainbow (ignore colour)</label>
-  <label>Brightness <input type="range" id="brightness" min="0" max="6" step="1" value="6"> <span id="brightnessVal">6</span> (0–6; your board read 6)</label>
-  <label>Speed <input type="range" id="speed" min="0" max="5" step="1" value="3"> <span id="speedVal">3</span></label>
-  <label>Direction <select id="direction">
-    <option value="0">0</option><option value="1">1</option><option value="2">2</option><option value="3">3</option>
-  </select> (meaning depends on mode)</label>
-  <div>
-    <button id="readEffect" disabled>Read current effect</button>
-    <button id="applyLighting" disabled>Apply lighting…</button>
-    <button id="restoreLighting" disabled>Restore original</button>
+<section id="tab-lighting" class="panel hidden">
+  <h2>Lighting effects</h2>
+  <p class="hint">Wait ~5 seconds after plugging in before applying (the power-on animation drops writes). Every apply re-reads fresh, shows before/after, verifies echo + read-back. Works over USB-C and the 2.4GHz dongle (proven on the author's unit).</p>
+  <div class="grid2">
+    <div class="card">
+      <label>Effect <select id="effect"></select></label>
+      <label>Colour <input type="color" id="color" value="#ffffff"></label>
+      <label><input type="checkbox" id="rainbow"> Rainbow (ignore colour)</label>
+      <label>Brightness <input type="range" id="brightness" min="0" max="6" step="1" value="6"> <span id="brightnessVal">6</span></label>
+      <label>Speed <input type="range" id="speed" min="0" max="5" step="1" value="3"> <span id="speedVal">3</span></label>
+      <label>Direction <select id="direction"><option value="0">0</option><option value="1">1</option><option value="2">2</option><option value="3">3</option></select></label>
+      <div class="row">
+        <button id="readEffect" disabled>Read current</button>
+        <button id="applyLighting" class="primary" disabled>Apply lighting…</button>
+        <button id="restoreLighting" disabled>Restore original</button>
+      </div>
+      <p id="lightingStatus" class="mono">Not connected.</p>
+    </div>
+    <div class="card">
+      <h3>Live preview (RAM only)</h3>
+      <p class="hint">Sends one live frame (cmd 32) in the chosen colour. Stores nothing; the keyboard returns to its saved effect after ~5 seconds. Wired-only for now.</p>
+      <label>Preview colour <input type="color" id="liveColor" value="#7c4dff"></label>
+      <button id="livePreview" disabled>Send live preview</button>
+      <p id="liveStatus" class="mono"></p>
+    </div>
   </div>
-  <p id="lightingStatus">Not connected. Connect FF68 above first.</p>
+</section>
+
+<section id="tab-perkey" class="panel hidden">
+  <div class="row spread">
+    <h2>Per-key RGB painting</h2>
+    <div class="row">
+      <button id="loadPerKey" disabled>Load from keyboard</button>
+      <button id="applyPerKey" class="primary" disabled>Apply per-key colours…</button>
+      <button id="restorePerKey" disabled>Restore original</button>
+    </div>
+  </div>
+  <p class="hint">Pick a colour, then click keys to paint. Apply writes the whole 512-byte table (cmd 24), verifies read-back, then switches the effect to per-key mode. Slot positions use the same layout map as remapping — verify anchors in the Keys tab if colours land on the wrong keys.</p>
+  <div class="row">
+    <label>Paint colour <input type="color" id="paintColor" value="#00c8ff"></label>
+    <button id="fillAll">Fill all</button>
+    <button id="clearAll">Clear all (black)</button>
+    <button id="rainbowFill">Rainbow fill</button>
+  </div>
+  <div id="perKeyBoard" class="keyboard"></div>
+  <p id="perKeyStatus" class="mono">Not loaded yet.</p>
 </section>
 
 <section id="tab-screen" class="panel hidden">
-  <h2>Screen clock / GIF</h2>
-  <p>0.9-inch TFT on the V2 Pro. Clock sync and GIF upload stay disabled in v0.4 — screen packet geometry on FF67 is unverified; only the lighting write is enabled.</p>
-  <button disabled title="UNVERIFIED for AK820 V2 Pro">Sync clock (disabled — unverified)</button>
-  <label>GIF file <input type="file" id="gif" accept="image/gif"></label>
-  <button disabled title="UNVERIFIED for AK820 V2 Pro">Upload GIF (disabled — unverified)</button>
+  <h2>Screen</h2>
+  <div class="grid2">
+    <div class="card">
+      <h3>Clock sync</h3>
+      <p class="hint">Sets the keyboard clock to this computer's local time (cmd 34), over USB-C or the 2.4GHz dongle. There is no read-back for the clock — the echo only proves the request was processed. Check the screen after syncing.</p>
+      <button id="syncClock" class="primary" disabled>Sync clock now…</button>
+      <label><input type="checkbox" id="autoClock"> Sync clock automatically on connect</label>
+      <p id="clockStatus" class="mono"></p>
+    </div>
+    <div class="card">
+      <h3>Image / GIF upload <span class="tag">experimental · wired-only</span></h3>
+      <p class="hint" id="screenHint">Screen upload geometry for this exact model is not yet verified on hardware. Uploads go over the FF67 channel (cmd 50), which the 2.4GHz dongle does not expose — plug in USB-C for screen image/GIF (everything else works over the dongle). and may replace the factory screen animation; recovery may require the official driver or a keyboard reset combo. Only proceed if you accept that risk.</p>
+      <label>Image or GIF <input type="file" id="screenFile" accept="image/*"></label>
+      <label>Geometry
+        <select id="screenGeom">
+          <option value="128x128" selected>128 × 128 (best-supported for AK820 TFT)</option>
+          <option value="240x135">240 × 135 (AK980-class TFT)</option>
+          <option value="160x80">160 × 80 (unsupported guess)</option>
+        </select>
+      </label>
+      <label>Frame delay (ms) <input type="number" id="frameDelay" value="100" min="20" max="1000" step="10"></label>
+      <label><input type="checkbox" id="screenAck"> I understand this is experimental and may replace the factory screen</label>
+      <div class="row">
+        <button id="uploadScreen" disabled>Upload to screen…</button>
+        <button id="cancelUpload" disabled>Cancel</button>
+      </div>
+      <progress id="uploadProgress" max="100" value="0" class="hidden"></progress>
+      <p id="screenStatus" class="mono"></p>
+      <canvas id="screenPreview" width="128" height="128"></canvas>
+    </div>
+  </div>
 </section>
 
+<section id="tab-profiles" class="panel hidden">
+  <h2>Profiles &amp; backup</h2>
+  <p class="hint">A profile holds keymaps, effect, per-key colours and system options read from the keyboard. A backup is taken automatically before every write. Restoring writes each block through the same gated, verified path.</p>
+  <div class="row">
+    <input id="profileName" placeholder="Profile name">
+    <button id="saveProfile" disabled>Save current as profile</button>
+    <button id="exportProfile" disabled>Export selected…</button>
+    <label class="filebtn">Import profile… <input type="file" id="importProfile" accept=".json,application/json" hidden></label>
+  </div>
+  <div id="profileList"></div>
+  <h3>Automatic backups</h3>
+  <div id="backupList" class="mono">No backups yet.</div>
+</section>
+
+<section id="tab-device" class="panel hidden">
+  <h2>Device &amp; diagnostics</h2>
+  <div class="grid2">
+    <div class="card">
+      <h3>Discovery</h3>
+      <p class="hint">2.4GHz dongle (HS USB Dongle 0C45:FEFC): full config over the FF80 channel is proven on the author's unit — config reads matched wired and a lighting write verified (2026-12-19). The official web driver cannot configure over the dongle. Frames chunk at 24 data bytes (32-byte payload) vs 56 wired, with the same safety gates. Screen image/GIF stays wired-only (FF67 channel absent on dongle); FF70 is never probed.</p>
+      <label>Vendor ID (hex) <input id="vid" value="0C45" maxlength="4"></label>
+      <label>Product ID (hex, blank = any) <input id="pid" value="" maxlength="4" placeholder="any"></label>
+      <div class="row">
+        <button id="scan">Request device…</button>
+        <button id="granted">List granted devices</button>
+        <button id="dongleScan">Scan dongle candidates…</button>
+        <button id="dongleProbe" disabled>Dongle read-only probe v2 (FF80 AA 10)…</button>
+        <button id="dongleReads" disabled>Dongle config reads (effect + keymaps)…</button>
+      </div>
+      <pre id="deviceOut">No device inspected yet.</pre>
+    </div>
+    <div class="card">
+      <h3>Read-only dump &amp; log</h3>
+      <div class="row">
+        <button id="readAll" disabled>Read ALL config (read-only)</button>
+        <button id="listen" disabled>Start passive listen</button>
+        <button id="copyLog" disabled>Copy log</button>
+        <button id="clearLog">Clear log</button>
+      </div>
+      <pre id="probeOut">Not connected yet.</pre>
+    </div>
+  </div>
+</section>
+
+<section id="tab-about" class="panel hidden">
+  <h2>About</h2>
+  <p><strong>AK820 Configurator v1.2.0</strong> — an original, offline desktop app for the Ajazz AK820 V2 Pro, built because the official tool is a web driver that needs a browser tab (and doesn't configure over the 2.4GHz dongle — this app does, proven on the author's unit).</p>
+  <p>Unofficial project. Not affiliated with or endorsed by Ajazz. No Ajazz logos or assets are used. Keep the official web driver (ajazz.driveall.cn) bookmarked as your recovery path.</p>
+  <h3>Safety model</h3>
+  <ul>
+    <li>Only allowlisted AA/55 commands can be built; firmware flashing, factory reset and bootloader commands do not exist in this app.</li>
+    <li>Every write: automatic backup → fresh read → confirmation with before/after → whole-table write → echo check → read-back verification → restore available.</li>
+    <li>Any mismatch closes the write gate instead of retrying blindly.</li>
+    <li>Knob, Fn and tail keymap slots are protected; firmware-function entries are never introduced or moved.</li>
+    <li>Screen upload is experimental-gated and wired-only (FF67 absent on dongle); clock sync has no read-back and says so.</li>
+    <li>Dongle config (FF80) uses the identical gates at 24-byte chunks; FF70 is never probed.</li>
+  </ul>
+  <h3>Settings</h3>
+  <label><input type="checkbox" id="autoReconnect" checked> Auto-reconnect to previously granted keyboard on launch</label>
+  <label><input type="checkbox" id="confirmWrites" checked disabled> Always confirm writes (cannot be disabled)</label>
+  <h3>Credits</h3>
+  <p>Protocol knowledge stands on community reverse-engineering: OpenKey (sonix-aa55) and the Keymotion AA-family protocol reference. See docs/research.md in the repository.</p>
+</section>
+</main>
+
 <footer>
-  <p>Recovery: keep the official web driver bookmarked — https://ajazz.driveall.cn/ — and use it if anything looks wrong. This app never flashes firmware or factory-resets.</p>
+  <p>Recovery: official web driver — https://ajazz.driveall.cn/ · This app never flashes firmware or factory-resets.</p>
 </footer>
+<script src="../src/protocol.js"></script>
+<script src="layout.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

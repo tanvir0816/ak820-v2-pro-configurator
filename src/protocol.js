@@ -7,10 +7,11 @@
  * FF68:0061 (input+output, no feature) and FF67:0061 (input+output+feature).
  * That shape + PID match the Sonix "AA/55" family (OpenKey sonix-aa55
  * catalogs 0C45:80B1; Keymotion AA docs: FF68 = 64-byte commands,
- * FF67 = screen). Identity is verified; CONFIG WRITES are not, and stay
- * disabled. AA 10 device-info read is PROVEN on the author's unit (2026-12-19,
- * reply 55 10 echoing 45 0C B1 80). Documented read-only config blocks
- * (11/12/13/14/15/16/1C/33) are implemented behind confirmation. No firmware flashing,
+ * FF67 = screen). AA 10 device-info read and lighting write are PROVEN
+ * on the author's unit wired (2026-12-19), and config reads + lighting
+ * write are PROVEN over the 2.4GHz dongle FF80 channel (see v1.2 section
+ * below). All writes stay behind the gated flow (backup, fresh read,
+ * confirmation, echo, read-back, restore). No firmware flashing,
  * factory reset, or bootloader commands exist in this codebase.
  */
 
@@ -82,10 +83,10 @@ function assertWriteAllowed(action, { verified = false, userConfirmed = false } 
 }
 
 const writes = {
-  async remapKey() { assertWriteAllowed('remapKey'); },
+  async remapKey() { throw new Error('remapKey must go through the gated whole-table cmd-0x22/0x26 path in the renderer.'); },
   async setLighting() { throw new Error('setLighting must go through the gated cmd-0x23 path (fresh read + confirm + echo + read-back) in the renderer.'); },
-  async setScreenClock() { assertWriteAllowed('setScreenClock'); },
-  async uploadScreenGif() { assertWriteAllowed('uploadScreenGif'); },
+  async setScreenClock() { throw new Error('setScreenClock must go through the gated cmd-0x34 path in the renderer.'); },
+  async uploadScreenGif() { throw new Error('uploadScreenGif is experimental-gated (FF67 cmd 0x50) in the renderer.'); },
 };
 
 /** AA/55 read-only device-info query (command 0x10, 48-byte block).
@@ -325,4 +326,454 @@ function describeEffect(bytes) {
     ' speed=' + e.speed + ' direction=' + e.direction;
 }
 
-module.exports = { KNOWN_CANDIDATES, VERIFIED_WIRED, parseHexId, formatHexId, describeDevice, assertWriteAllowed, UnverifiedWriteError, writes, buildDeviceInfoRequest, parseDeviceInfoReply, toHex, READ_BLOCKS, READ_CMD_ALLOWLIST, buildReadRequest, planBlockRead, parseReadReply, parseEffect, parseKeymap, parseColorTable, parseMacroTable, EFFECT_WRITE_CMD, EFFECT_RANGES, buildEffectBytes, buildEffectWriteRequest, verifyEffectEcho, compareEffectReadback, describeEffect };
+
+/** --- v1.0 write allowlist (Keymotion AA + OpenKey sonix-aa55) ---
+ * Only these write commands may ever be built. Everything else — option
+ * write, factory reset 0F, firmware/bootloader, calibration, profile
+ * switching — is refused by construction. Screen 50 is FF67-only and
+ * experimental-gated in the UI. */
+const WRITE_BLOCKS = {
+  0x22: { name: 'base-keymap', size: 512, readCmd: 0x12 },
+  0x26: { name: 'fn-keymap', size: 512, readCmd: 0x16 },
+  0x23: { name: 'lighting-effect', size: 16, readCmd: 0x13 },
+  0x24: { name: 'per-key-colors', size: 512, readCmd: 0x14 },
+  0x32: { name: 'live-frame', size: 512, readCmd: null }, // RAM only
+  0x34: { name: 'clock', size: 24, readCmd: null },      // echo only, no read-back
+  0x50: { name: 'screen-upload', size: 4104, readCmd: null, channel: 'FF67', experimental: true },
+};
+const WRITE_CMD_ALLOWLIST = new Set(Object.keys(WRITE_BLOCKS).map(Number));
+
+function buildWriteRequest(cmd, addr, data, last) {
+  if (!WRITE_CMD_ALLOWLIST.has(cmd))
+    throw new Error('Refused: AA write command 0x' + cmd.toString(16) + ' is not on the v1.0 allowlist.');
+  if (cmd === 0x50) throw new Error('Screen packets use buildScreenPackets() on FF67, never FF68.');
+  const d = Uint8Array.from(data);
+  if (d.length < 1 || d.length > 56) throw new Error('write chunk LEN must be 1..56');
+  if (d.length % 4 !== 0) throw new Error('write chunk LEN must be a multiple of 4 (flash programming unit)');
+  const spec = WRITE_BLOCKS[cmd];
+  if (!Number.isInteger(addr) || addr < 0 || addr + d.length > spec.size)
+    throw new Error('write past end of ' + spec.name + ' table refused');
+  const req = new Uint8Array(64);
+  req[0] = 0xaa; req[1] = cmd; req[2] = d.length;
+  req[3] = addr & 0xff; req[4] = (addr >> 8) & 0xff;
+  req[6] = last ? 1 : 0;
+  req.set(d, 8);
+  return req;
+}
+
+/** Whole-table write plan: chunks from addr 0 upward, 56B each.
+ * Flash pages erase at page-start chunks; mid-table patches would AND
+ * with old data, so partial writes are refused by requiring full size. */
+function planBlockWrite(cmd, data) {
+  const spec = WRITE_BLOCKS[cmd];
+  if (!spec) throw new Error('Refused write cmd 0x' + cmd.toString(16));
+  const d = Uint8Array.from(data);
+  if (cmd !== 0x32 && d.length !== spec.size)
+    throw new Error(spec.name + ' must be written whole (' + spec.size + ' bytes), got ' + d.length);
+  if (cmd === 0x32 && (d.length < 4 || d.length > 512 || d.length % 4 !== 0))
+    throw new Error('live frame must be 4..512 bytes, multiple of 4');
+  const chunks = [];
+  for (let addr = 0; addr < d.length; addr += 56) {
+    const slice = d.slice(addr, addr + 56);
+    const last = addr + slice.length >= d.length;
+    chunks.push({ addr, len: slice.length, last, data: slice, request: buildWriteRequest(cmd, addr, slice, last) });
+  }
+  return chunks;
+}
+
+function verifyWriteEcho(reply, cmd, addr, data) {
+  const b = Array.from(reply);
+  if (b[0] !== 0x55 || b[1] !== cmd || b[2] !== data.length) return false;
+  if ((b[3] | (b[4] << 8)) !== addr) return false;
+  return Array.from(data).every((v, i) => b[8 + i] === v);
+}
+
+function diffSlots(before, after, entrySize = 4) {
+  const diffs = [];
+  for (let i = 0; i + entrySize <= Math.min(before.length, after.length); i += entrySize) {
+    const a = Array.from(before.slice(i, i + entrySize));
+    const b = Array.from(after.slice(i, i + entrySize));
+    if (a.some((v, j) => v !== b[j])) diffs.push({ slot: i / entrySize, before: a, after: b });
+  }
+  return diffs;
+}
+
+/** Keymap read-back compare: all-zero written entries read back as factory
+ * entries (firmware substitutes defaults), so those slots are accepted
+ * whatever they read; every other slot must match exactly. */
+function compareKeymapReadback(written, readBack) {
+  const mismatches = [];
+  for (let s = 0; s < 128; s++) {
+    const w = Array.from(written.slice(s * 4, s * 4 + 4));
+    const r = Array.from(readBack.slice(s * 4, s * 4 + 4));
+    if (w.every((v) => v === 0)) continue;
+    if (w.some((v, j) => v !== r[j])) mismatches.push({ slot: s, written: w, read: r });
+  }
+  return { ok: mismatches.length === 0, mismatches };
+}
+
+function compareTableReadback(written, readBack) {
+  const mismatches = diffSlots(written, readBack).map((d) => ({ slot: d.slot, written: d.before, read: d.after }));
+  return { ok: mismatches.length === 0, mismatches };
+}
+
+/** Key assignments. Entry = PAGE P1 P2 P3 (Keymotion AA keymap table). */
+const ASSIGNMENTS = [];
+function addKeys(list) { for (const [name, usage] of list) ASSIGNMENTS.push({ name, entry: [0x02, 0x00, usage, 0x00], group: 'Keyboard' }); }
+addKeys([['Esc',0x29],['F1',0x3a],['F2',0x3b],['F3',0x3c],['F4',0x3d],['F5',0x3e],['F6',0x3f],['F7',0x40],['F8',0x41],['F9',0x42],['F10',0x43],['F11',0x44],['F12',0x45],
+['F13',0x68],['F14',0x69],['F15',0x6a],['F16',0x6b],['F17',0x6c],['F18',0x6d],['F19',0x6e],['F20',0x6f],['F21',0x70],['F22',0x71],['F23',0x72],['F24',0x73],
+['` ~',0x35],['1 !',0x1e],['2 @',0x1f],['3 #',0x20],['4 $',0x21],['5 %',0x22],['6 ^',0x23],['7 &',0x24],['8 *',0x25],['9 (',0x26],['0 )',0x27],['- _',0x2d],['= +',0x2e],
+['Backspace',0x2a],['Tab',0x2b],['Caps Lock',0x39],['Enter',0x28],['Space',0x2c],
+['[ {',0x2f],['] }',0x30],['\\ |',0x31],['; :',0x33],["' \"",0x34],[', <',0x36],['. >',0x37],['/ ?',0x38],
+['Insert',0x49],['Home',0x4a],['Page Up',0x4b],['Delete',0x4c],['End',0x4d],['Page Down',0x4e],
+['Right Arrow',0x4f],['Left Arrow',0x50],['Down Arrow',0x51],['Up Arrow',0x52],
+['Num Lock',0x53],['Numpad /',0x54],['Numpad *',0x55],['Numpad -',0x56],['Numpad +',0x57],['Numpad Enter',0x58],
+['Numpad 1',0x59],['Numpad 2',0x5a],['Numpad 3',0x5b],['Numpad 4',0x5c],['Numpad 5',0x5d],['Numpad 6',0x5e],
+['Numpad 7',0x5f],['Numpad 8',0x60],['Numpad 9',0x61],['Numpad 0',0x62],['Numpad .',0x63],
+['Print Screen',0x46],['Scroll Lock',0x47],['Pause',0x48],['Menu',0x65],
+['Left Ctrl',0xe0],['Left Shift',0xe1],['Left Alt',0xe2],['Left Win',0xe3],
+['Right Ctrl',0xe4],['Right Shift',0xe5],['Right Alt',0xe6],['Right Win',0xe7]]);
+'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').forEach((ch, i) => ASSIGNMENTS.push({ name: ch, entry: [0x02, 0x00, 0x04 + i, 0x00], group: 'Keyboard' }));
+for (const [name, usage] of [['Mute',0x00e2],['Volume Up',0x00e9],['Volume Down',0x00ea],['Play/Pause',0x00cd],['Stop',0x00b7],
+  ['Next Track',0x00b5],['Previous Track',0x00b6],['Brightness Up',0x006f],['Brightness Down',0x0070],
+  ['Browser Back',0x0224],['Browser Forward',0x0225],['Browser Home',0x0223],['Calculator',0x0192],['Email',0x018a],
+  ['Search',0x0221],['Media Player',0x0183],['Eject',0x00b8]])
+  ASSIGNMENTS.push({ name, entry: [0x03, usage & 0xff, (usage >> 8) & 0xff, 0x00], group: 'Media / Consumer' });
+for (const [name, btn] of [['Mouse Left',1],['Mouse Right',2],['Mouse Middle',4],['Mouse Back',8],['Mouse Forward',16]])
+  ASSIGNMENTS.push({ name, entry: [0x01, 0x01, btn, 0x00], group: 'Mouse' });
+ASSIGNMENTS.push({ name: 'Wheel Up', entry: [0x01, 0x03, 0x01, 0x00], group: 'Mouse' });
+ASSIGNMENTS.push({ name: 'Wheel Down', entry: [0x01, 0x03, 0xff, 0x00], group: 'Mouse' });
+ASSIGNMENTS.push({ name: 'Factory default', entry: [0, 0, 0, 0], group: 'Special' });
+
+const MODIFIER_BITS = { ctrl: 0x01, shift: 0x02, alt: 0x04, gui: 0x08, rctrl: 0x10, rshift: 0x20, ralt: 0x40, rgui: 0x80 };
+function withModifiers(entry, mods) {
+  const e = Array.from(entry);
+  if (e[0] !== 0x02) return e;
+  let m = 0; for (const k of mods || []) m |= MODIFIER_BITS[k] || 0;
+  e[1] = m; return e;
+}
+function describeEntry(entry) {
+  const e = Array.from(entry);
+  if (e.every((v) => v === 0)) return 'Factory default';
+  const hit = ASSIGNMENTS.find((a) => a.entry.every((v, i) => v === e[i]) && e[1] === a.entry[1]);
+  if (hit) return hit.name;
+  if (e[0] === 0x02) {
+    const base = ASSIGNMENTS.find((a) => a.entry[0] === 0x02 && a.entry[2] === e[2]);
+    const mods = Object.keys(MODIFIER_BITS).filter((k) => e[1] & MODIFIER_BITS[k]);
+    return (mods.length ? mods.join('+') + '+' : '') + (base ? base.name : 'Key 0x' + e[2].toString(16).toUpperCase());
+  }
+  if (e[0] === 0x0d) return 'Firmware function ' + toHex(e);
+  if (e[0] === 0x06) return 'Macro ' + e[1];
+  return 'Raw ' + toHex(e);
+}
+
+/** Protected slots: never reassigned (knob, Fn, tail). Slot numbers are
+ * the 16-wide-matrix hypothesis for AK820; wizard verification can move
+ * Fn/knob identification, but 126/127 stay protected regardless. */
+const PROTECTED_SLOTS = new Set([13, 14, 15, 85, 126, 127]);
+function assertKeymapWriteSafe(before, after) {
+  for (const s of PROTECTED_SLOTS) {
+    const a = Array.from(before.slice(s * 4, s * 4 + 4));
+    const b = Array.from(after.slice(s * 4, s * 4 + 4));
+    const erased = a.every((v) => v === 0xff);
+    if (!erased && a.some((v, j) => v !== b[j]))
+      throw new Error('Refused: protected slot ' + s + ' (knob/Fn/tail) must stay as read.');
+  }
+  for (let s = 0; s < 128; s++) {
+    const a = Array.from(before.slice(s * 4, s * 4 + 4));
+    const b = Array.from(after.slice(s * 4, s * 4 + 4));
+    const same = a.every((v, j) => v === b[j]);
+    if (same) continue;
+    // Never introduce firmware functions / vendor / combination / two-function entries.
+    if (b[0] === 0x0d || b[0] === 0x05 || b[0] === 0x07 || b[0] >= 0x80)
+      throw new Error('Refused: slot ' + s + ' would introduce a page-0x' + b[0].toString(16) + ' entry.');
+  }
+  return true;
+}
+
+/** Per-key color table: 128 x [index,R,G,B], tag must equal index. */
+function buildColorTable(colorsBySlot) {
+  const t = new Uint8Array(512);
+  for (let i = 0; i < 128; i++) {
+    const c = colorsBySlot[i] || [0, 0, 0];
+    t.set([i, c[0] & 0xff, c[1] & 0xff, c[2] & 0xff], i * 4);
+  }
+  return t;
+}
+function parseColorTableFull(bytes) {
+  const out = {};
+  for (let i = 0; i < 128 && i * 4 + 4 <= bytes.length; i++)
+    out[i] = [bytes[i * 4 + 1], bytes[i * 4 + 2], bytes[i * 4 + 3]];
+  return out;
+}
+
+/** Clock cmd 34: 5A 01 5A, year-2000, month, day, hour, minute, second,
+ * weekday (0=Sunday), binary local time, zero-padded to 24 bytes. */
+function buildClockBytes(date) {
+  const b = new Uint8Array(24);
+  b.set([0x5a, 0x01, 0x5a, date.getFullYear() - 2000, date.getMonth() + 1, date.getDate(),
+    date.getHours(), date.getMinutes(), date.getSeconds(), date.getDay()], 0);
+  return b;
+}
+
+const EFFECT_NAMES = ['Off','Static','Single key on','Single key off','Starlight','Fluttering','Colorful','Breathing',
+  'Spectrum','Outward wave','Scrolling','Rolling','Rotating','Explosion','Launch','Ripples','Flow','Pulse',
+  'Slanted rain','Shuttle','Per-key table A','Per-key table B'];
+
+/** Profiles: full config as JSON-safe object (base64 blocks). */
+function bytesToB64(bytes) {
+  if (typeof Buffer !== 'undefined') return Buffer.from(bytes).toString('base64');
+  let s = ''; for (const b of bytes) s += String.fromCharCode(b); return btoa(s);
+}
+function b64ToBytes(text) {
+  if (typeof Buffer !== 'undefined') return Uint8Array.from(Buffer.from(text, 'base64'));
+  const s = atob(text); return Uint8Array.from(s, (c) => c.charCodeAt(0));
+}
+const PROFILE_BLOCKS = { baseKeymap: 512, fnKeymap: 512, effect: 16, perKeyColors: 512, systemOptions: 56 };
+function makeProfile(name, blocks, meta = {}) {
+  const out = { app: 'ak820-configurator', profileVersion: 1, name: String(name || 'Profile'),
+    createdAt: new Date().toISOString(), device: meta.device || '0C45:80B1', blocks: {} };
+  for (const [k, size] of Object.entries(PROFILE_BLOCKS)) {
+    if (blocks[k] && blocks[k].length === size) out.blocks[k] = bytesToB64(blocks[k]);
+  }
+  if (blocks.macros && blocks.macros.length >= 400) out.blocks.macros = bytesToB64(blocks.macros);
+  return out;
+}
+function parseProfile(obj) {
+  if (!obj || obj.app !== 'ak820-configurator' || obj.profileVersion !== 1 || !obj.blocks)
+    throw new Error('Not an AK820 Configurator profile (v1).');
+  const blocks = {};
+  for (const [k, size] of Object.entries(PROFILE_BLOCKS)) {
+    if (obj.blocks[k]) {
+      const b = b64ToBytes(obj.blocks[k]);
+      if (b.length !== size) throw new Error('Profile block ' + k + ' has wrong size ' + b.length);
+      blocks[k] = b;
+    }
+  }
+  if (obj.blocks.macros) blocks.macros = b64ToBytes(obj.blocks.macros);
+  return { name: obj.name, createdAt: obj.createdAt, device: obj.device, blocks };
+}
+
+/** Dongle candidates (unverified): receiver IDs seen for AK820/Sonix AA
+ * family. Discovery only; config flows require an FF68 collection. */
+const DONGLE_CANDIDATES = [
+  { vendorId: 0x0c45, productId: 0xfefc, label: 'AK820 V2 Pro dongle HS USB Dongle FF70/FF80 (config proven over FF80 2026-12-19)', verified: true },
+  { vendorId: 0x0c45, productId: 0xfdfd, label: 'AK820 family 2.4GHz receiver (community-listed)', verified: false },
+  { vendorId: 0x0c45, productId: 0xfefe, label: 'Sonix 2.4GHz receiver (AK980 family)', verified: false },
+  { vendorId: 0x1a2c, productId: 0x8fff, label: 'AK820 MAX Plus receiver (OpenKey notes)', verified: false },
+];
+
+/** Screen upload (FF67, cmd 50, EXPERIMENTAL for 80B1): 4104-byte packets
+ * AA 50 pktNumLE pktCountLE 50 06 + 4096 image bytes, zero-padded last.
+ * Image: 256-byte header (frame count, per-frame delay in 2ms units for
+ * every frame but the last, 0, FF) + RGB565-LE frames. Geometry: OpenKey sonix-aa55 hardcodes 128x128 RGB565 for FF67;
+ * AK820 V2 Pro 0.9" panel resolution is undocumented, 128x128 is the
+ * best-supported inference. Frames capped at 140 in UI despite
+ * maxFrames=255 (exceeding a sibling board's limit overwrote menu graphics). */
+function buildScreenImage(frames, delayMs) {
+  if (!frames.length || frames.length > 140) throw new Error('frames must be 1..140');
+  const header = new Uint8Array(256);
+  header[0] = frames.length;
+  const delayUnits = Math.max(1, Math.min(255, Math.round(delayMs / 2)));
+  for (let i = 0; i < frames.length - 1; i++) header[1 + i] = delayUnits;
+  header[frames.length] = 0;
+  header.fill(0xff, frames.length + 1);
+  const total = 256 + frames.reduce((n, f) => n + f.length, 0);
+  const img = new Uint8Array(total);
+  img.set(header, 0);
+  let off = 256;
+  for (const f of frames) { img.set(f, off); off += f.length; }
+  return img;
+}
+function buildScreenPackets(frames, delayMs) {
+  const img = buildScreenImage(frames, delayMs);
+  const count = Math.ceil(img.length / 4096);
+  if (count > 2215) throw new Error('screen upload too large: ' + count + ' packets');
+  const packets = [];
+  for (let i = 0; i < count; i++) {
+    const pkt = new Uint8Array(4104);
+    pkt[0] = 0xaa; pkt[1] = 0x50;
+    pkt[2] = i & 0xff; pkt[3] = (i >> 8) & 0xff;
+    pkt[4] = count & 0xff; pkt[5] = (count >> 8) & 0xff;
+    pkt[6] = 0x50; pkt[7] = 0x06;
+    pkt.set(img.slice(i * 4096, (i + 1) * 4096), 8);
+    packets.push(pkt);
+  }
+  return packets;
+}
+
+/** Dongle probe v2 (0C45:FEFC HS USB Dongle, FF80:0001 ONLY).
+ * v1.0 bug: adoptDevices picked the first FEFC interface (FF70:0071,
+ * 64-byte reports) and sent the probe there; it answered 64-byte
+ * 0F 01 FE 0E 00... immediately, every attempt. That is an FF70
+ * status/error/ack frame (undocumented; FE echoes the receiver PID
+ * family), NOT an FF80 reply. BatteryHub's FEFC driver filters
+ * FF80:0001 with 33-byte reports incl. report ID 0 (= 32-byte payload),
+ * sends 00 AA 10 (hidapi buffer incl. ID) and accepts 55 10 with
+ * battery at payload byte 25. WebHID sendReport(0, payload) therefore
+ * sends the 32-byte payload AA 10 00...
+ * Variants are all read-only AA 10 device-info, ranked by evidence:
+ *  1. 32B documented truncated framing (BatteryHub/HaloBattery)
+ *  2. 32B wired AA header (AA 10 30 00 00 00 01 00, Keymotion AA)
+ *  3. 64B documented header (if descriptor/report size differs)
+ *  4. 64B wired AA header (full wired framing)
+ * FF70 is never probed. */
+function dongleProbeBytes(length, wiredHeader) {
+  const req = new Uint8Array(length);
+  req[0] = 0xaa; req[1] = 0x10;
+  if (wiredHeader) req.set([0x30, 0x00, 0x00, 0x00, 0x01, 0x00], 2);
+  return req;
+}
+const DONGLE_PROBE_VARIANTS = [
+  { id: 'ff80-32-documented', label: 'FF80 32-byte AA 10 00... (documented FEFC framing)', build: () => dongleProbeBytes(32, false) },
+  { id: 'ff80-32-wired-header', label: 'FF80 32-byte wired AA header AA 10 30 00 00 00 01 00', build: () => dongleProbeBytes(32, true) },
+  { id: 'ff80-64-documented', label: 'FF80 64-byte AA 10 00...', build: () => dongleProbeBytes(64, false) },
+  { id: 'ff80-64-wired-header', label: 'FF80 64-byte wired AA header AA 10 30 00 00 00 01 00', build: () => dongleProbeBytes(64, true) },
+];
+function buildDongleProbeRequest() { return DONGLE_PROBE_VARIANTS[0].build(); }
+function parseDongleProbeReply(bytes) {
+  const b = Array.from(bytes);
+  const ff70Status = b.length === 64 && b[0] === 0x0f && b[1] === 0x01 && b[2] === 0xfe;
+  const ok = (b.length === 32 || b.length === 64) && b[0] === 0x55 && b[1] === 0x10 && b[25] >= 1 && b[25] <= 100;
+  if (!ok) return { ok: false, kind: ff70Status ? 'ff70-status' : 'unknown', rawHex: toHex(b) };
+  return { ok: true, kind: 'aa-device-info', rawHex: toHex(b), batteryPercent: b[25], link: b[24],
+    vid: b[12] | (b[13] << 8), pid: b[14] | (b[15] << 8),
+    firmwareBcd: b[16] | (b[17] << 8), chargeStateRaw: b[26] };
+}
+
+/** --- v1.2 dongle config transport (FEFC FF80, 32-byte payload) ---
+ * PROVEN on the author's unit 2026-12-19: over the 2.4GHz dongle,
+ * config reads (lighting effect mode 11 / brightness 6, base + Fn
+ * keymaps 98/128 non-zero slots) matched the wired dump, and a
+ * lighting brightness write 6->5 (cmd 23) echoed MATCH with read-back
+ * VERIFIED. The official web driver cannot configure over the dongle.
+ * FF80 forwards AA frames truncated to a 32-byte payload, so the
+ * 8-byte AA header leaves at most 24 data bytes per chunk (vs 56
+ * wired); all block reads/writes chunk accordingly, whole-table,
+ * with the same gates as wired. Identity fields in the truncated
+ * device-info reply read 0000 and are NOT trusted over dongle;
+ * battery (byte 25) / link (byte 24) offsets match wired layout.
+ * Screen image/GIF upload stays WIRED-ONLY: it needs the FF67
+ * channel, which the dongle does not expose (no FF67/FF68 on FEFC).
+ * FF70 is never probed. No firmware/reset/bootloader commands exist. */
+const DONGLE_PAYLOAD = 32;
+const DONGLE_MAX_DATA = 24;
+const TRANSPORTS = {
+  wired: { kind: 'wired', label: 'USB cable (FF68)', payload: 64, maxData: 56,
+    configWrites: 'allowlisted', screenUpload: true },
+  dongle: { kind: 'dongle', label: '2.4GHz dongle (FF80 config, proven on author\'s unit)',
+    payload: DONGLE_PAYLOAD, maxData: DONGLE_MAX_DATA,
+    configWrites: 'allowlisted', screenUpload: false },
+};
+function transportSpec(transport) {
+  const spec = TRANSPORTS[transport];
+  if (!spec) throw new Error('Unknown transport: ' + transport);
+  return spec;
+}
+/** Per-transport write gate: allowlisted AA config writes (22/23/24/26/
+ * 32/34) are buildable on both transports; screen upload (50, FF67) is
+ * refused on dongle because the channel does not exist there. */
+function assertTransportWriteAllowed(cmd, transport) {
+  const spec = transportSpec(transport);
+  if (cmd === 0x50 && !spec.screenUpload)
+    throw new Error('Refused: screen upload (cmd 50) is wired-only — it needs the FF67 channel, which the 2.4GHz dongle does not expose. Plug in USB-C for screen image/GIF.');
+  if (!WRITE_CMD_ALLOWLIST.has(cmd))
+    throw new Error('Refused: AA write command 0x' + cmd.toString(16) + ' is not on the allowlist.');
+  return true;
+}
+function buildTransportReadRequest(cmd, addr, len, last, transport = 'wired') {
+  const spec = transportSpec(transport);
+  if (!READ_CMD_ALLOWLIST.has(cmd))
+    throw new Error('Refused: AA command 0x' + cmd.toString(16) + ' is not a documented read.');
+  if (!Number.isInteger(len) || len < 1 || len > spec.maxData)
+    throw new Error(transport + ' LEN must be 1..' + spec.maxData);
+  if (!Number.isInteger(addr) || addr < 0 || addr > 0xffff) throw new Error('ADDR out of range');
+  const req = new Uint8Array(spec.payload);
+  req[0] = 0xaa; req[1] = cmd; req[2] = len;
+  req[3] = addr & 0xff; req[4] = (addr >> 8) & 0xff;
+  req[6] = last ? 1 : 0;
+  return req;
+}
+function planTransportBlockRead(cmd, size, transport = 'wired') {
+  const { maxData } = transportSpec(transport);
+  const chunks = [];
+  for (let addr = 0; addr < size; addr += maxData) {
+    const len = Math.min(maxData, size - addr);
+    const last = addr + len >= size;
+    chunks.push({ addr, len, last, request: buildTransportReadRequest(cmd, addr, len, last, transport) });
+  }
+  return chunks;
+}
+function parseTransportReadReply(bytes, cmd, addr, len, transport = 'wired') {
+  const spec = transportSpec(transport);
+  const b = Array.from(bytes);
+  if (b.length !== spec.payload) return null;
+  return parseReadReply(b, cmd, addr, len);
+}
+function buildTransportWriteRequest(cmd, addr, data, last, transport = 'wired') {
+  const spec = transportSpec(transport);
+  assertTransportWriteAllowed(cmd, transport);
+  if (cmd === 0x50) throw new Error('Screen packets use buildScreenPackets() on FF67, never the command channel.');
+  const d = Uint8Array.from(data);
+  if (d.length < 1 || d.length > spec.maxData)
+    throw new Error(transport + ' write chunk LEN must be 1..' + spec.maxData);
+  if (d.length % 4 !== 0) throw new Error('write chunk LEN must be a multiple of 4 (flash programming unit)');
+  const block = WRITE_BLOCKS[cmd];
+  if (!Number.isInteger(addr) || addr < 0 || addr + d.length > block.size)
+    throw new Error('write past end of ' + block.name + ' table refused');
+  const req = new Uint8Array(spec.payload);
+  req[0] = 0xaa; req[1] = cmd; req[2] = d.length;
+  req[3] = addr & 0xff; req[4] = (addr >> 8) & 0xff;
+  req[6] = last ? 1 : 0;
+  req.set(d, 8);
+  return req;
+}
+/** Whole-table write plan for a transport: 56B chunks wired, 24B dongle.
+ * Partial tables are refused exactly as wired (flash page semantics). */
+function planTransportBlockWrite(cmd, data, transport = 'wired') {
+  const spec = transportSpec(transport);
+  assertTransportWriteAllowed(cmd, transport);
+  if (cmd === 0x50) throw new Error('Screen packets use buildScreenPackets() on FF67, never the command channel.');
+  const block = WRITE_BLOCKS[cmd];
+  const d = Uint8Array.from(data);
+  if (cmd !== 0x32 && d.length !== block.size)
+    throw new Error(block.name + ' must be written whole (' + block.size + ' bytes), got ' + d.length);
+  if (cmd === 0x32 && (d.length < 4 || d.length > 512 || d.length % 4 !== 0))
+    throw new Error('live frame must be 4..512 bytes, multiple of 4');
+  const chunks = [];
+  for (let addr = 0; addr < d.length; addr += spec.maxData) {
+    const slice = d.slice(addr, addr + spec.maxData);
+    const last = addr + slice.length >= d.length;
+    chunks.push({ addr, len: slice.length, last, data: slice,
+      request: buildTransportWriteRequest(cmd, addr, slice, last, transport) });
+  }
+  return chunks;
+}
+function verifyTransportWriteEcho(reply, cmd, addr, data, transport = 'wired') {
+  const spec = transportSpec(transport);
+  if (!reply || reply.length !== spec.payload) return false;
+  return verifyWriteEcho(reply, cmd, addr, data);
+}
+// Back-compat wrappers (v1.1 names).
+function buildDongleReadRequest(cmd, addr, len, last) {
+  return buildTransportReadRequest(cmd, addr, len, last, 'dongle');
+}
+function planDongleBlockRead(cmd, size) { return planTransportBlockRead(cmd, size, 'dongle'); }
+function parseDongleReadReply(bytes, cmd, addr, len) {
+  return parseTransportReadReply(bytes, cmd, addr, len, 'dongle');
+}
+function buildDongleEffectWriteRequest(effectBytes, cmd = EFFECT_WRITE_CMD) {
+  if (cmd !== EFFECT_WRITE_CMD)
+    throw new Error('Refused: buildDongleEffectWriteRequest only builds lighting-effect write 0x23; use planTransportBlockWrite for other allowlisted commands.');
+  if (!effectBytes || effectBytes.length !== 16) throw new Error('effect must be exactly 16 bytes');
+  return buildTransportWriteRequest(EFFECT_WRITE_CMD, 0, effectBytes, true, 'dongle');
+}
+function verifyDongleEffectEcho(reply, effectBytes) {
+  return verifyTransportWriteEcho(reply, EFFECT_WRITE_CMD, 0, effectBytes, 'dongle');
+}
+
+
+const __exports = { KNOWN_CANDIDATES, VERIFIED_WIRED, parseHexId, formatHexId, describeDevice, assertWriteAllowed, UnverifiedWriteError, writes, buildDeviceInfoRequest, parseDeviceInfoReply, toHex, READ_BLOCKS, READ_CMD_ALLOWLIST, buildReadRequest, planBlockRead, parseReadReply, parseEffect, parseKeymap, parseColorTable, parseMacroTable, EFFECT_WRITE_CMD, EFFECT_RANGES, buildEffectBytes, buildEffectWriteRequest, verifyEffectEcho, compareEffectReadback, describeEffect, WRITE_BLOCKS, WRITE_CMD_ALLOWLIST, buildWriteRequest, planBlockWrite, verifyWriteEcho, diffSlots, compareKeymapReadback, compareTableReadback, ASSIGNMENTS, MODIFIER_BITS, withModifiers, describeEntry, PROTECTED_SLOTS, assertKeymapWriteSafe, buildColorTable, parseColorTableFull, buildClockBytes, EFFECT_NAMES, makeProfile, parseProfile, PROFILE_BLOCKS, DONGLE_CANDIDATES, buildScreenImage, buildScreenPackets, DONGLE_PROBE_VARIANTS, buildDongleProbeRequest, parseDongleProbeReply, DONGLE_PAYLOAD, DONGLE_MAX_DATA, buildDongleReadRequest, planDongleBlockRead, parseDongleReadReply, buildDongleEffectWriteRequest, verifyDongleEffectEcho, TRANSPORTS, transportSpec, assertTransportWriteAllowed, buildTransportReadRequest, planTransportBlockRead, parseTransportReadReply, buildTransportWriteRequest, planTransportBlockWrite, verifyTransportWriteEcho };
+
+if (typeof module !== 'undefined' && module.exports) module.exports = __exports;
+if (typeof window !== 'undefined') window.AK820Protocol = __exports;

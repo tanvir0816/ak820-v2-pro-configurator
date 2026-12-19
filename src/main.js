@@ -1,12 +1,14 @@
 'use strict';
-const { app, BrowserWindow, session, ipcMain, clipboard } = require('electron');
+const { app, BrowserWindow, session, ipcMain, clipboard, Menu } = require('electron');
 const path = require('path');
+const { wireSession } = require('./session-wire');
 
 function createWindow() {
   const win = new BrowserWindow({
-    width: 1100,
-    height: 760,
-    title: 'AK820 Offline Configurator v0.3 (read-only)',
+    width: 1240, height: 860, minWidth: 900, minHeight: 640,
+    title: 'AK820 Configurator',
+    icon: path.join(__dirname, '..', 'build', 'icon.png'),
+    backgroundColor: '#101218',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -17,36 +19,19 @@ function createWindow() {
   return win;
 }
 
-ipcMain.handle('ak820:copy-text', (_event, text) => { clipboard.writeText(text); return true; });
+ipcMain.handle('ak820:copy-text', (_event, text) => { clipboard.writeText(String(text)); return true; });
+ipcMain.handle('ak820:version', () => app.getVersion());
 
 app.whenReady().then(() => {
-  // WebHID in Electron: allow HID permission checks for our own window only,
-  // and auto-select nothing silently — the renderer asks the user to pick a
-  // device via navigator.hid.requestDevice(), which fires select-hid-device.
-  session.defaultSession.setPermissionCheckHandler((_wc, permission) => permission === 'hid');
-  session.defaultSession.setDevicePermissionHandler((details) => details.deviceType === 'hid');
-
-  app.on('web-contents-created', (_event, contents) => {
-    contents.session.on('select-hid-device', (event, details, callback) => {
-      event.preventDefault();
-      // Read-only discovery build: hand back the first matching device the
-      // user requested. The renderer filters by VID/PID before requesting.
-      if (details.deviceList && details.deviceList.length > 0) {
-        callback(details.deviceList[0].deviceId);
-      } else {
-        callback();
-      }
-    });
-    contents.session.setPermissionCheckHandler((_wc, permission) => permission === 'hid');
-    contents.session.setDevicePermissionHandler((details) => details.deviceType === 'hid');
-  });
-
+  Menu.setApplicationMenu(null);
+  // WebHID: allow HID permission for our window; renderer filters devices,
+  // select-hid-device hands back the first match the user requested.
+  // wireSession is once-per-session: contents.session is usually the same
+  // defaultSession, and double-wiring crashed Electron's one-time callback.
+  wireSession(session.defaultSession);
+  app.on('web-contents-created', (_event, contents) => wireSession(contents.session));
   createWindow();
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
-  });
+  app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit();
-});
+app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

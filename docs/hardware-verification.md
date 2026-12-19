@@ -31,3 +31,22 @@ Verified on a real Ajazz AK820 V2 Pro (USB wired, `0C45:80B1`), 2026-12-19.
   verified brightness 5.
 - Restore original: brightness written back to 6, verified again.
 - No other write commands are enabled.
+
+## Dongle enumeration (2026-12-19)
+- "HS USB Dongle" 0C45:FEFC; FF70:0071 + FF80:0001 vendor collections;
+  no FF68/FF67. FF80 probe v1.0 hit FF70 by mistake (0F 01 FE 0E reply); v1.0.1 probe v2 targets FF80 with ranked AA 10 variants, awaiting run.
+
+## v1.0 status
+- Implemented behind gates, awaiting hardware tests: keymap 22/26
+  (wizard-gated), per-key 24 + mode 0x80, live 32, clock 34,
+  screen 50 experimental (128x128 default, 140-frame cap),
+  profiles/backup/restore, dongle probe.
+
+## Dongle config proof (2026-12-19, v1.1 test → v1.2)
+- FF80 config reads matched wired: effect mode 11 / brightness 6 /
+  speed 3, base keymap 98/128, Fn keymap 98/128; battery 36-37%,
+  link byte 2.
+- FF80 lighting write brightness 6->5 (cmd 23): echo MATCH,
+  read-back VERIFIED. Full dongle config (lighting, remap, per-key,
+  clock) unlocked in v1.2 behind the same gates; screen upload
+  wired-only (FF67 absent on dongle).

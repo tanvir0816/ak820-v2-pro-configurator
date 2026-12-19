@@ -126,3 +126,30 @@ before/after bytes -> single write -> echo byte-match -> read-back compare
 Restore original (same gate). Any mismatch/timeout closes the gate.
 All other writes (22/24/25/26/32/34/50/0F) remain refused, unit-tested.
 Slot->key hypothesis: docs/slot-map-hypothesis.md (16-wide matrix).
+
+## Update 2026-12-19 — v1.0 write commands, screen, dongle
+- Write map (Keymotion AA + OpenKey sonix-aa55, high confidence family-level):
+  base keymap 22 / Fn 26 / effect 23 / per-key 24 / macros 25 / live 32 /
+  clock 34 / screen 50 (FF67). Whole-table writes from addr 0, 56-byte
+  chunks, echo + read-back; flash page-erase/AND quirk forbids patching.
+  All-zero keymap entries read back as factory entries. Protected: knob
+  13-15, Fn 85, tail 126-127 (AK980 numbers; AK820 hypothesis, wizard-gated).
+- Effect names 0-19 reconstructed (Off, Static, Single on/off, Starlight,
+  Fluttering, Colorful, Breathing, Spectrum, Outward, Scrolling, Rolling,
+  Rotating, Explosion, Launch, Ripples, Flow, Pulse, Slanted rain,
+  Shuttle); 20/21/128 show per-key table, read back as mode 0.
+- Clock 34: 5A 01 5A + binary local time + weekday, LEN 24, echo only.
+- Screen 50: 4104-byte packets AA 50 idxLE totLE 50 06 + 4096 blob bytes;
+  blob = 256-byte header (count, delays in 2ms for all but last, 0, FF…)
+  + RGB565-LE frames; ack 55 41 00 01 per packet (not proof). Geometry:
+  OpenKey hardcodes 128x128 for FF67; V2 Pro 0.9" resolution undocumented,
+  128x128 best-supported inference. Frames capped at 140 in-app despite
+  maxFrames=255 (sibling-board menu-graphics overwrite precedent).
+- System options write is 21 (not 25=macros); layout documented, sleep/
+  keyDelay encodings unknown, Keymotion never writes it. Not implemented.
+- Identity caveat: 80B1 also catalogued as AK820 MAX HE; Driveall has two
+  80B1 configs by product string ("AK820MAX" no TFT, "AJAZZ KEYBOARD" +
+  tft). Author's unit: "AJAZZ KEYBOARD" + TFT + maxFrames 255.
+- Dongle: HS USB Dongle 0C45:FEFC, FF70:0071 + FF80:0001, no FF68/FF67.
+  FF80 documented AA 10 truncated forwarding (battery byte 25); FF70
+  undocumented, never probed. See docs/dongle.md.

@@ -24,10 +24,10 @@ test('describeDevice summarises collections', () => {
 });
 
 test('all writes are disabled while unverified', async () => {
-  await assert.rejects(() => p.writes.remapKey(), /UNVERIFIED/);
+  await assert.rejects(() => p.writes.remapKey(), /gated whole-table/);
   await assert.rejects(() => p.writes.setLighting(), /gated cmd-0x23/);
-  await assert.rejects(() => p.writes.setScreenClock(), /UNVERIFIED/);
-  await assert.rejects(() => p.writes.uploadScreenGif(), /UNVERIFIED/);
+  await assert.rejects(() => p.writes.setScreenClock(), /gated cmd-0x34/);
+  await assert.rejects(() => p.writes.uploadScreenGif(), /experimental-gated/);
 });
 
 test('verified writes still need user confirmation', () => {
@@ -160,4 +160,245 @@ test('v0.4 echo + read-back comparison with documented quirks', () => {
   const pk=p.buildEffectBytes(Uint8Array.from([0x80,255,255,255,0,0,0,0,1,5,3,0,0,0,0,0]),{});
   const pkRb=Uint8Array.from(pk); pkRb[0]=0;
   assert.strictEqual(p.compareEffectReadback(pk,pkRb).ok,true);
+});
+
+test('v1.0 write allowlist: only documented cmds buildable', () => {
+  for (const cmd of [0x22, 0x26, 0x24, 0x32, 0x34]) assert.ok(p.WRITE_CMD_ALLOWLIST.has(cmd));
+  for (const cmd of [0x0f, 0x25, 0x21, 0x35, 0x51, 0x10])
+    assert.throws(() => p.buildWriteRequest(cmd, 0, new Uint8Array(16), true), /allowlist/);
+  assert.throws(() => p.buildWriteRequest(0x50, 0, new Uint8Array(16), true), /FF67/);
+});
+
+test('v1.0 whole-table write plan + bounds', () => {
+  const chunks = p.planBlockWrite(0x22, new Uint8Array(512));
+  assert.strictEqual(chunks.length, 10);
+  assert.deepStrictEqual(chunks.map((c) => c.len), [56,56,56,56,56,56,56,56,56,8]);
+  assert.throws(() => p.planBlockWrite(0x22, new Uint8Array(100)), /written whole/);
+  assert.throws(() => p.buildWriteRequest(0x22, 508, new Uint8Array(8), true), /past end/);
+  assert.throws(() => p.buildWriteRequest(0x22, 0, new Uint8Array(10), false), /multiple of 4/);
+  const echo = new Uint8Array(64); echo.set(chunks[0].request, 0); echo[0] = 0x55;
+  assert.strictEqual(p.verifyWriteEcho(echo, 0x22, 0, chunks[0].data), true);
+});
+
+test('v1.0 keymap safety: protected slots + firmware entries refused', () => {
+  const before = new Uint8Array(512);
+  before.set([0x02,0,0xaf,0], 85*4);
+  const ok = Uint8Array.from(before); ok.set([0x02,0,0x68,0], 50*4);
+  assert.strictEqual(p.assertKeymapWriteSafe(before, ok), true);
+  const badFn = Uint8Array.from(before); badFn.set([0x02,0,0x04,0], 85*4);
+  assert.throws(() => p.assertKeymapWriteSafe(before, badFn), /protected slot 85/);
+  const badFw = Uint8Array.from(before); badFw.set([0x0d,0,0,1], 50*4);
+  assert.throws(() => p.assertKeymapWriteSafe(before, badFw), /introduce/);
+  // erased protected slot may be restored to zero
+  const erased = new Uint8Array(512).fill(0xff);
+  assert.strictEqual(p.assertKeymapWriteSafe(erased, new Uint8Array(512)), true);
+});
+
+test('v1.0 keymap read-back: zero entries accept factory substitution', () => {
+  const written = new Uint8Array(512); written.set([0x02,0,0x68,0], 50*4);
+  const rb = Uint8Array.from(written); rb.set([0x02,0,0x39,0], 51*4); // factory Caps
+  assert.strictEqual(p.compareKeymapReadback(written, rb).ok, true);
+  rb.set([0x02,0,0x04,0], 50*4);
+  assert.strictEqual(p.compareKeymapReadback(written, rb).ok, false);
+});
+
+test('v1.0 assignments + modifiers + describe', () => {
+  const a = p.ASSIGNMENTS.find((x) => x.name === 'A');
+  assert.deepStrictEqual(p.withModifiers(a.entry, ['ctrl','shift']), [0x02,0x03,0x04,0]);
+  assert.strictEqual(p.describeEntry([0x03,0xe9,0,0]), 'Volume Up');
+  assert.strictEqual(p.describeEntry([0,0,0,0]), 'Factory default');
+  assert.ok(p.ASSIGNMENTS.some((x) => x.name === 'F13'));
+});
+
+test('v1.0 color table tags + clock bytes', () => {
+  const t = p.buildColorTable({ 5: [255,0,0] });
+  assert.deepStrictEqual(Array.from(t.slice(20,24)), [5,255,0,0]);
+  assert.deepStrictEqual(Array.from(t.slice(24,28)), [6,0,0,0]);
+  const clock = p.buildClockBytes(new Date(2026,11,19,17,30,5)); // Sat
+  assert.deepStrictEqual(Array.from(clock.slice(0,10)), [0x5a,0x01,0x5a,26,12,19,17,30,5,6]);
+  assert.strictEqual(clock.length, 24);
+  assert.strictEqual(p.planBlockWrite(0x34, clock).length, 1);
+});
+
+test('v1.0 profile round-trip + validation', () => {
+  const prof = p.makeProfile('Test', { baseKeymap: new Uint8Array(512), effect: new Uint8Array(16) });
+  const parsed = p.parseProfile(JSON.parse(JSON.stringify(prof)));
+  assert.strictEqual(parsed.blocks.baseKeymap.length, 512);
+  assert.throws(() => p.parseProfile({ app: 'other' }), /Not an AK820/);
+  assert.throws(() => p.parseProfile({ app:'ak820-configurator', profileVersion:1, blocks:{ effect: Buffer.from([1]).toString('base64') } }), /wrong size/);
+});
+
+test('v1.0 screen packets experimental framing', () => {
+  const frame = new Uint8Array(240*135*2);
+  const packets = p.buildScreenPackets([frame], 100);
+  assert.strictEqual(packets.length, 16);
+  assert.ok(packets.every((pk) => pk.length === 4104));
+  assert.deepStrictEqual(Array.from(packets[0].slice(0,8)), [0xaa,0x50,0,0,16,0,0x50,0x06]);
+  assert.strictEqual(packets[0][8], 1); // frame count in header
+  assert.throws(() => p.buildScreenPackets([], 100), /1\.\.140/);
+});
+
+test('v1.0 effect names + dongle candidates', () => {
+  assert.strictEqual(p.EFFECT_NAMES[11], 'Rolling');
+  assert.strictEqual(p.EFFECT_NAMES.length, 22);
+  assert.ok(p.DONGLE_CANDIDATES.some((c) => c.productId === 0xfefc));
+});
+
+test('v1.0 dongle probe framing + parse', () => {
+  const req = p.buildDongleProbeRequest();
+  assert.strictEqual(req.length, 32);
+  assert.deepStrictEqual(Array.from(req.slice(0,3)), [0xaa,0x10,0]);
+  const reply = new Uint8Array(32);
+  reply.set([0x55,0x10],0); reply.set([0x45,0x0c,0xb1,0x80],12);
+  reply[24]=2; reply[25]=87;
+  const parsed = p.parseDongleProbeReply(reply);
+  assert.strictEqual(parsed.ok, true);
+  assert.strictEqual(parsed.batteryPercent, 87);
+  assert.strictEqual(parsed.pid, 0x80b1);
+  assert.strictEqual(p.parseDongleProbeReply(new Uint8Array(32)).ok, false);
+});
+
+test('v1.0.1 dongle probe variants + FF70 status classification', () => {
+  const v = p.DONGLE_PROBE_VARIANTS;
+  assert.deepStrictEqual(v.map((x) => x.id),
+    ['ff80-32-documented', 'ff80-32-wired-header', 'ff80-64-documented', 'ff80-64-wired-header']);
+  assert.deepStrictEqual(v.map((x) => x.build().length), [32, 32, 64, 64]);
+  assert.deepStrictEqual(Array.from(v[0].build().slice(0, 8)), [0xaa, 0x10, 0, 0, 0, 0, 0, 0]);
+  assert.deepStrictEqual(Array.from(v[1].build().slice(0, 8)), [0xaa, 0x10, 0x30, 0, 0, 0, 0x01, 0]);
+  assert.ok(v.every((x) => x.build()[0] === 0xaa && x.build()[1] === 0x10));
+  const ff70 = new Uint8Array(64); ff70.set([0x0f, 0x01, 0xfe, 0x0e], 0);
+  assert.deepStrictEqual(
+    (({ ok, kind }) => ({ ok, kind }))(p.parseDongleProbeReply(ff70)),
+    { ok: false, kind: 'ff70-status' });
+  const reply64 = new Uint8Array(64);
+  reply64.set([0x55, 0x10], 0); reply64.set([0x45, 0x0c, 0xb1, 0x80], 12);
+  reply64[24] = 2; reply64[25] = 35;
+  const parsed = p.parseDongleProbeReply(reply64);
+  assert.strictEqual(parsed.ok, true);
+  assert.strictEqual(parsed.batteryPercent, 35);
+});
+
+test('v1.1 dongle transport chunking (32B payload, 24B data)', () => {
+  assert.strictEqual(p.DONGLE_PAYLOAD, 32);
+  assert.strictEqual(p.DONGLE_MAX_DATA, 24);
+  const plan = p.planDongleBlockRead(0x12, 512);
+  assert.strictEqual(plan.length, 22);
+  assert.ok(plan.every((c) => c.request.length === 32 && c.len <= 24));
+  assert.strictEqual(plan.reduce((n, c) => n + c.len, 0), 512);
+  assert.strictEqual(plan[21].addr, 504);
+  assert.strictEqual(plan[21].len, 8);
+  assert.strictEqual(plan[21].last, true);
+  assert.deepStrictEqual(Array.from(plan[1].request.slice(0, 8)),
+    [0xaa, 0x12, 24, 24, 0, 0, 0, 0]);
+  const eff = p.planDongleBlockRead(0x13, 16);
+  assert.strictEqual(eff.length, 1);
+  assert.deepStrictEqual(Array.from(eff[0].request.slice(0, 8)),
+    [0xaa, 0x13, 16, 0, 0, 0, 1, 0]);
+  assert.throws(() => p.buildDongleReadRequest(0x12, 0, 25, false), /1\.\.24/);
+  assert.throws(() => p.buildDongleReadRequest(0x23, 0, 16, true), /not a documented read/);
+});
+
+test('v1.1 dongle read reply strictness', () => {
+  const reply = new Uint8Array(32);
+  reply.set([0x55, 0x13, 16, 0, 0, 0, 1, 0], 0);
+  reply.set([11, 255, 255, 255, 0, 0, 0, 0, 1, 6, 3, 0, 0, 0, 0, 0], 8);
+  const data = p.parseDongleReadReply(reply, 0x13, 0, 16);
+  assert.strictEqual(p.parseEffect(data).brightness, 6);
+  assert.strictEqual(p.parseDongleReadReply(new Uint8Array(64), 0x13, 0, 16), null);
+  assert.strictEqual(p.parseDongleReadReply(reply, 0x12, 0, 16), null);
+  assert.strictEqual(p.parseDongleReadReply(reply, 0x13, 24, 16), null);
+});
+
+test('v1.1 dongle write: lighting only, 32B, echo verified', () => {
+  const effect = p.buildEffectBytes(
+    Uint8Array.from([11,255,255,255,0,0,0,0,1,6,3,0,0,0,0,0]), { brightness: 5 });
+  const req = p.buildDongleEffectWriteRequest(effect);
+  assert.strictEqual(req.length, 32);
+  assert.deepStrictEqual(Array.from(req.slice(0, 8)), [0xaa, 0x23, 16, 0, 0, 0, 1, 0]);
+  assert.deepStrictEqual(Array.from(req.slice(8, 24)), Array.from(effect));
+  assert.ok(req.slice(24).every((v) => v === 0));
+  const echo = Uint8Array.from(req); echo[0] = 0x55;
+  assert.strictEqual(p.verifyDongleEffectEcho(echo, effect), true);
+  echo[17] ^= 1;
+  assert.strictEqual(p.verifyDongleEffectEcho(echo, effect), false);
+  assert.throws(() => p.buildDongleEffectWriteRequest(effect, 0x22), /only builds lighting/);
+  assert.throws(() => p.buildDongleEffectWriteRequest(effect, 0x24), /only builds lighting/);
+  assert.throws(() => p.buildDongleEffectWriteRequest(effect, 0x34), /only builds lighting/);
+  assert.strictEqual(p.TRANSPORTS.dongle.maxData, 24);
+  assert.strictEqual(p.TRANSPORTS.wired.maxData, 56);
+});
+
+test('v1.2 dongle full config: whole-table writes chunk at 24B, 32B payload', () => {
+  for (const cmd of [0x22, 0x26, 0x24]) {
+    const plan = p.planTransportBlockWrite(cmd, new Uint8Array(512), 'dongle');
+    assert.strictEqual(plan.length, 22);
+    assert.deepStrictEqual(plan.map((c) => c.len), [...Array(21).fill(24), 8]);
+    assert.ok(plan.every((c) => c.request.length === 32 && c.len % 4 === 0));
+    assert.strictEqual(plan.reduce((n, c) => n + c.len, 0), 512);
+    assert.strictEqual(plan[21].addr, 504);
+    assert.strictEqual(plan[21].last, true);
+    assert.ok(plan.slice(0, 21).every((c) => !c.last && c.request[6] === 0));
+    assert.deepStrictEqual(Array.from(plan[1].request.slice(0, 8)),
+      [0xaa, cmd, 24, 24, 0, 0, 0, 0]);
+  }
+  // lighting effect (16B) and clock (24B) each fit one dongle chunk
+  const effect = p.buildEffectBytes(
+    Uint8Array.from([11,255,255,255,0,0,0,0,1,6,3,0,0,0,0,0]), { brightness: 5 });
+  const effPlan = p.planTransportBlockWrite(0x23, effect, 'dongle');
+  assert.strictEqual(effPlan.length, 1);
+  assert.deepStrictEqual(Array.from(effPlan[0].request.slice(0, 8)), [0xaa, 0x23, 16, 0, 0, 0, 1, 0]);
+  const clock = p.buildClockBytes(new Date(2026, 11, 19, 17, 30, 5));
+  const clockPlan = p.planTransportBlockWrite(0x34, clock, 'dongle');
+  assert.strictEqual(clockPlan.length, 1);
+  assert.strictEqual(clockPlan[0].request.length, 32);
+  assert.deepStrictEqual(Array.from(clockPlan[0].request.slice(0, 8)), [0xaa, 0x34, 24, 0, 0, 0, 1, 0]);
+  // wired chunking unchanged
+  assert.deepStrictEqual(p.planTransportBlockWrite(0x22, new Uint8Array(512), 'wired').map((c) => c.len),
+    [56,56,56,56,56,56,56,56,56,8]);
+  assert.ok(p.planTransportBlockWrite(0x22, new Uint8Array(512), 'wired')
+    .every((c) => c.request.length === 64));
+});
+
+test('v1.2 per-transport gating: config writes both, screen wired-only', () => {
+  for (const cmd of [0x22, 0x23, 0x24, 0x26, 0x32, 0x34]) {
+    assert.strictEqual(p.assertTransportWriteAllowed(cmd, 'wired'), true);
+    assert.strictEqual(p.assertTransportWriteAllowed(cmd, 'dongle'), true);
+  }
+  assert.strictEqual(p.assertTransportWriteAllowed(0x50, 'wired'), true);
+  assert.throws(() => p.assertTransportWriteAllowed(0x50, 'dongle'), /wired-only.*FF67/);
+  assert.throws(() => p.planTransportBlockWrite(0x50, new Uint8Array(4104), 'dongle'), /wired-only/);
+  assert.throws(() => p.buildTransportWriteRequest(0x50, 0, new Uint8Array(16), true, 'dongle'), /wired-only/);
+  for (const cmd of [0x0f, 0x21, 0x25, 0x10]) {
+    assert.throws(() => p.assertTransportWriteAllowed(cmd, 'wired'), /allowlist/);
+    assert.throws(() => p.assertTransportWriteAllowed(cmd, 'dongle'), /allowlist/);
+  }
+  assert.strictEqual(p.TRANSPORTS.dongle.configWrites, 'allowlisted');
+  assert.strictEqual(p.TRANSPORTS.dongle.screenUpload, false);
+  assert.strictEqual(p.TRANSPORTS.wired.screenUpload, true);
+  assert.throws(() => p.transportSpec('bluetooth'), /Unknown transport/);
+});
+
+test('v1.2 dongle write bounds + echo strictness', () => {
+  assert.throws(() => p.buildTransportWriteRequest(0x22, 0, new Uint8Array(28), false, 'dongle'), /1\.\.24/);
+  assert.throws(() => p.buildTransportWriteRequest(0x22, 0, new Uint8Array(10), false, 'dongle'), /multiple of 4/);
+  assert.throws(() => p.buildTransportWriteRequest(0x22, 500, new Uint8Array(24), true, 'dongle'), /past end/);
+  assert.throws(() => p.planTransportBlockWrite(0x24, new Uint8Array(100), 'dongle'), /written whole/);
+  const plan = p.planTransportBlockWrite(0x22, new Uint8Array(512), 'dongle');
+  const echo = Uint8Array.from(plan[3].request); echo[0] = 0x55;
+  assert.strictEqual(p.verifyTransportWriteEcho(echo, 0x22, plan[3].addr, plan[3].data, 'dongle'), true);
+  assert.strictEqual(p.verifyTransportWriteEcho(echo, 0x22, 0, plan[3].data, 'dongle'), false);
+  const echo64 = new Uint8Array(64); echo64.set(echo, 0);
+  assert.strictEqual(p.verifyTransportWriteEcho(echo64, 0x22, plan[3].addr, plan[3].data, 'dongle'), false);
+  assert.strictEqual(p.verifyTransportWriteEcho(null, 0x22, 0, plan[0].data, 'dongle'), false);
+});
+
+test('v1.2 transport reads: dongle 24B / wired 56B, strict reply length', () => {
+  assert.strictEqual(p.planTransportBlockRead(0x14, 512, 'dongle').length, 22);
+  assert.strictEqual(p.planTransportBlockRead(0x14, 512, 'wired').length, 10);
+  assert.throws(() => p.buildTransportReadRequest(0x12, 0, 25, false, 'dongle'), /1\.\.24/);
+  assert.throws(() => p.buildTransportReadRequest(0x22, 0, 16, true, 'dongle'), /not a documented read/);
+  const reply = new Uint8Array(32);
+  reply.set([0x55, 0x12, 24, 24, 0, 0, 0, 0], 0);
+  assert.strictEqual(p.parseTransportReadReply(reply, 0x12, 24, 24, 'dongle').length, 24);
+  assert.strictEqual(p.parseTransportReadReply(reply, 0x12, 24, 24, 'wired'), null);
 });
