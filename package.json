@@ -1,0 +1,20 @@
+{
+  "name": "ak820-v2-pro-configurator",
+  "version": "0.4.0",
+  "description": "Offline desktop configurator for the Ajazz AK820 V2 Pro keyboard (Electron + WebHID, Sonix AA/55 protocol)",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test",
+    "check": "node --check src/main.js && node --check src/protocol.js && node --check renderer/app.js && node --test"
+  },
+  "devDependencies": {
+    "electron": "^33.0.0"
+  },
+  "license": "MIT",
+  "author": "tanvir0816",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tanvir0816/ak820-v2-pro-configurator.git"
+  }
+}

@@ -1,0 +1,13 @@
+body { font-family: system-ui, sans-serif; margin: 24px; background: #14161a; color: #e8eaed; }
+.warn { background: #4a3410; border: 1px solid #b07d2b; padding: 10px 12px; border-radius: 8px; }
+section { margin: 20px 0; }
+pre { background: #1e2126; padding: 12px; border-radius: 8px; overflow: auto; white-space: pre-wrap; }
+button { margin: 6px 6px 6px 0; padding: 8px 14px; border-radius: 8px; border: 1px solid #444; background: #262a31; color: inherit; cursor: pointer; }
+button:disabled { opacity: .45; cursor: not-allowed; }
+button.tab.active { background: #7c4dff; }
+input, select { margin: 4px; padding: 6px; border-radius: 6px; }
+.hidden { display: none; }
+#keyboard { display: grid; grid-template-columns: repeat(15, 44px); gap: 5px; margin: 12px 0; }
+.key { height: 40px; padding: 0; font-size: 11px; }
+.key.selected { outline: 2px solid #7c4dff; }
+label { display: inline-block; margin-right: 14px; }

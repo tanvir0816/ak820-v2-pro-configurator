@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AK820 Offline Configurator</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>AK820 Offline Configurator</h1>
+  <p class="warn">Your board: <strong>0C45:80B1</strong>, Sonix AA/55 family (FF68 = commands, FF67 = screen). AA/55 reads are proven on your unit (full dump 2026-12-19). v0.4 enables exactly ONE write — lighting effect (cmd 23) — behind fresh-read + confirmation + echo + read-back verification. Remap/screen writes remain disabled. No firmware flashing, no factory reset.</p>
+</header>
+
+<section id="discovery">
+  <h2>1. Find your keyboard (read-only)</h2>
+  <p>Connect by USB-C cable first (not Bluetooth). Close the official Ajazz web driver tab/app so nothing else holds the device.</p>
+  <label>Vendor ID (hex) <input id="vid" value="0C45" maxlength="4"></label>
+  <label>Product ID (hex, blank = any from this vendor) <input id="pid" value="80B1" maxlength="4"></label>
+  <button id="scan">Request device…</button>
+  <button id="granted">List previously granted devices</button>
+  <pre id="deviceOut">No device inspected yet.</pre>
+</section>
+
+<section id="probe">
+  <h2>2. Passive listen + read-only config dump (FF68)</h2>
+  <p>Connect opens only the FF68 command collection. <strong>Passive listen</strong> sends nothing — press keys / turn the knob and watch for input reports.
+  <strong>Read device info</strong> sends one documented read query (<code>AA 10 …</code>, 64 bytes) and logs the reply; it changes no settings and writes nothing to flash.</p>
+  <button id="connectCmd">Connect FF68 command channel</button>
+  <button id="listen" disabled>Start passive listen</button>
+  <button id="devInfo" disabled>Read device info (AA 10)…</button>
+  <button id="readAll" disabled>Read ALL config (read-only dump)…</button>
+  <button id="copyLog" disabled>Copy log</button>
+  <pre id="probeOut">Not connected yet.</pre>
+</section>
+
+<nav>
+  <button data-tab="remap" class="tab active">Key remapping</button>
+  <button data-tab="rgb" class="tab">RGB lighting</button>
+  <button data-tab="screen" class="tab">Screen clock / GIF</button>
+</nav>
+
+<section id="tab-remap" class="panel">
+  <h2>Key remapping</h2>
+  <p>81-key layout shell. Click a key to select it; assignment writing stays disabled in v0.4 — slot→key map is still a hypothesis (docs/slot-map-hypothesis.md); only the lighting write is enabled.</p>
+  <div id="keyboard"></div>
+  <p id="selectedKey">No key selected.</p>
+  <button disabled title="UNVERIFIED for AK820 V2 Pro">Apply remap (disabled — unverified)</button>
+</section>
+
+<section id="tab-rgb" class="panel hidden">
+  <h2>RGB lighting (first enabled write — cmd 23 only)</h2>
+  <p>Connect the FF68 channel above first, wait ~5s after plugging in (firmware drops writes during its power-on animation), then
+  <strong>Read current effect</strong> to load the keyboard's live settings into these controls.
+  <strong>Apply</strong> re-reads fresh, shows exact before/after bytes for confirmation, writes once, verifies the echo and reads back.
+  Any mismatch closes the write gate automatically. <strong>Restore original</strong> writes back the pre-change effect the same safe way.</p>
+  <label>Effect mode <select id="effect"></select></label>
+  <label>Colour <input type="color" id="color" value="#ffffff"></label>
+  <label><input type="checkbox" id="rainbow"> Rainbow (ignore colour)</label>
+  <label>Brightness <input type="range" id="brightness" min="0" max="6" step="1" value="6"> <span id="brightnessVal">6</span> (0–6; your board read 6)</label>
+  <label>Speed <input type="range" id="speed" min="0" max="5" step="1" value="3"> <span id="speedVal">3</span></label>
+  <label>Direction <select id="direction">
+    <option value="0">0</option><option value="1">1</option><option value="2">2</option><option value="3">3</option>
+  </select> (meaning depends on mode)</label>
+  <div>
+    <button id="readEffect" disabled>Read current effect</button>
+    <button id="applyLighting" disabled>Apply lighting…</button>
+    <button id="restoreLighting" disabled>Restore original</button>
+  </div>
+  <p id="lightingStatus">Not connected. Connect FF68 above first.</p>
+</section>
+
+<section id="tab-screen" class="panel hidden">
+  <h2>Screen clock / GIF</h2>
+  <p>0.9-inch TFT on the V2 Pro. Clock sync and GIF upload stay disabled in v0.4 — screen packet geometry on FF67 is unverified; only the lighting write is enabled.</p>
+  <button disabled title="UNVERIFIED for AK820 V2 Pro">Sync clock (disabled — unverified)</button>
+  <label>GIF file <input type="file" id="gif" accept="image/gif"></label>
+  <button disabled title="UNVERIFIED for AK820 V2 Pro">Upload GIF (disabled — unverified)</button>
+</section>
+
+<footer>
+  <p>Recovery: keep the official web driver bookmarked — https://ajazz.driveall.cn/ — and use it if anything looks wrong. This app never flashes firmware or factory-resets.</p>
+</footer>
+<script src="app.js"></script>
+</body>
+</html>

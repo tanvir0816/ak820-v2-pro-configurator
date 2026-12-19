@@ -1,0 +1,9 @@
+node_modules/
+dist/
+out/
+*.zip
+*.log
+.DS_Store
+Thumbs.db
+*.muse-github-snapshot-sync.json
+*.muse-github-snapshot-sync.json.tmp-*
