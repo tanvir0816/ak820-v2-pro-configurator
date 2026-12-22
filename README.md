@@ -14,7 +14,7 @@ dongle, which the official driver cannot configure over — and configure.
 ![AK820 Configurator](docs/screenshot.png)
 -->
 
-## Features (v1.2)
+## Features (v1.5)
 
 - **Key remapping** — visual 81-key layout, base + Fn layers, keyboard /
   media / consumer / mouse assignments with modifiers, factory-default
@@ -22,10 +22,43 @@ dongle, which the official driver cannot configure over — and configure.
   wizard** confirms 4 anchor keys on your unit.
 - **Lighting effects** — 20 named effects + per-key mode, colour, rainbow,
   brightness, speed, direction; live RAM preview frame.
-- **Per-key RGB painting** — paint keys, fill/clear/rainbow, stored table
-  write + automatic switch to per-key mode.
+- **Per-key Design Studio** — design a picture across the keys:
+  drag-to-paint, eraser, eyedropper, preset designs computed from the
+  layout geometry (Bangladesh flag, heart, gradient, rainbow rows,
+  checkerboard, WASD+arrows), save/load your own named designs.
+  Designing works offline; Apply is the gated stored-table write +
+  automatic switch to per-key mode.
+- **Macros** — read stored macros, create text macros, write via cmd
+  0x25 (912 B vendor cap, page-aligned chunking), bind keys to Macro
+  0–19 in the Keys tab. Profile restore writes macros too.
+- **System settings** — polling rate, key response, Win/Mac mode,
+  knob mode, Win/Alt locks, screen clock format, NKRO (game-mode
+  block 0x11/0x21, unknown/sleep/HE bytes preserved; sleep itself is
+  display-only until its encoding is resolved).
+- **Musical Rhythm** — microphone/demo spectrum streamed as live
+  frames (RAM only, wired), plus a live colour mirror (cmd 0x33).
+- **Light bar calibration wizard** — the front/side light bar is
+  separate from key lighting (Fn+Enter cycles it, incl. off; verified
+  2026-12-23). No credible AA-family app command for the bar exists in
+  community sources (the legacy FF13 family's side-light modes are a
+  different protocol), so the app ships a guided, read-only 7-capture
+  wizard that auto-detects the bar's state byte and gives a
+  plain-language verdict. Rounds 1–2 (2026-12-23) proved the bar
+  state is in no documented read block; the official driver shows a
+  light-bar option but it disconnects the author's keyboard, and its
+  command bytes are undocumented — so v1.4.2 adds a read-only
+  passive-listen check instead of guessing a write. v1.5 found
+  documented light-box (0x1B/0x2B) and side-light (0x1D/0x2D) blocks
+  for this platform: round-4 calibration reads them across Fn+Enter,
+  and an experimental wired-only write control is opt-in only. See
+  `docs/light-bar.md` and `docs/light-bar-deep-search.md`.
 - **Screen** — clock sync; experimental image/GIF upload over FF67
-  (geometry unverified on this model, explicitly gated).
+  (geometry unverified on this model, explicitly gated) with
+  drag-and-drop, animated preview of exactly what will be encoded,
+  frame/delay/black-frame warnings, a built-in calibration still to
+  test first, and single stills duplicated to 2 frames (a 1-frame
+  upload rendered black on the author's unit 2026-12-23 despite all
+  packets acking — see `docs/screen-upload.md`).
 - **Profiles & backup** — save/load/export/import full config as JSON;
   automatic backup before every write, one-click restore.
 - **Device status** — battery, charge state, firmware, link (cable/dongle),
@@ -68,7 +101,7 @@ per-feature hardware tests. See `docs/hardware-verification.md`.
 ## Install
 
 ### From Releases (Windows)
-Download the installer (`AK820-Configurator-1.2.0-x64.exe`) or the portable
+Download the installer (`AK820-Configurator-1.5.0-x64.exe`) or the portable
 exe from the GitHub Releases page, run it, plug in the keyboard via USB-C
 (or the 2.4GHz dongle), close the official web driver, and click
 **Connect keyboard**.
@@ -92,7 +125,8 @@ waking before writing. (Screen image/GIF needs USB-C.)
 2. Profiles tab: save a profile of your current config.
 3. Lighting: Read current → adjust → Apply → expect VERIFIED.
 4. Keys: run the slot-map wizard (4 anchors) to unlock remapping.
-5. Per-key RGB: Load → paint → Apply.
+5. Per-key RGB: load a preset or paint a design (works offline) → connect → Apply.
+6. Lighting → Light bar: run the read-only calibration once and send the copied result.
 
 ## Supported hardware
 | Device | USB ID | Status |
@@ -108,11 +142,12 @@ screen; dongle `FF80` 32-byte AA forwarding (24-byte data chunks), no
 
 ## Tests
 ```powershell
-npm run check   # syntax + 38 unit tests incl. write-safety guards
+npm run check   # syntax + 63 unit tests incl. write-safety guards
 ```
 
 ## Project layout
 - `src/protocol.js` — AA/55 framing, parsers, assignments, profiles, guards
+- `src/designs.js` — per-key presets, saved-design format, calibration byte diffs
 - `src/main.js` / `src/preload.js` — Electron window, WebHID, clipboard
 - `renderer/` — UI (keys, lighting, per-key, screen, profiles, device)
 - `test/` — unit tests

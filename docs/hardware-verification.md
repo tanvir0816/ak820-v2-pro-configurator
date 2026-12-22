@@ -50,3 +50,80 @@ Verified on a real Ajazz AK820 V2 Pro (USB wired, `0C45:80B1`), 2026-12-19.
   read-back VERIFIED. Full dongle config (lighting, remap, per-key,
   clock) unlocked in v1.2 behind the same gates; screen upload
   wired-only (FF67 absent on dongle).
+
+## Light bar (2026-12-23)
+- Front/side light bar is a separate subsystem from key lighting:
+  Fn+Enter cycles only the bar effect (one mode fully off; manual
+  says 6 slide modes, count unconfirmed); Fn+Left, Fn+minus and
+  Fn+Down affect only the key light (colour/speed/brightness).
+- No documented app command for the bar; v1.3.0 ships a read-only
+  calibration diff tool (system-options 0x11 + lighting-effect 0x13
+  before/after Fn+Enter) instead of guessing a write. See
+  docs/light-bar.md. Per-key Design Studio (presets incl. Bangladesh
+  flag, drag-paint, saved designs) is canvas-only until the existing
+  gated cmd 0x24 Apply; not yet hardware-tested.
+
+## Screen GIF + lighting rainbow (2026-12-23, v1.2.0, wired)
+- Uploaded a GIF that itself has 1 frame, twice, at 128x128: log
+  `Screen upload complete: 1 frames 128x128` both times (~1.3 s);
+  all 9 packets acked `55 41` (loop throws otherwise). GIF page
+  black; clock/menu pages OK via knob. Author recovered the screen
+  (method unrecorded). File identity/dimensions unknown — not
+  assumed to be a prepared test GIF.
+- Lighting write same session: all chunk echoes MATCH, read-back
+  MISMATCH `rainbow written=0 read=1`, write gate closed. Byte 8
+  (colorMode) is normalised by this firmware at least in that mode.
+- v1.3.1 response: duplicate single stills to 2 frames, calibration
+  still first, decode/ack logging, rainbow-only note. NOT yet
+  hardware-tested. Full analysis: docs/screen-upload.md.
+
+## Per-key apply + mode normalisation (2026-12-23, v1.3.2, wired)
+- First per-key Design Studio hardware test: colour table write
+  (cmd 0x24) echo MATCH + read-back VERIFIED. Then the effect switch
+  to per-key mode: Lighting echoes MATCH, read-back MISMATCH
+  `mode written=128 read=20`, write gate closed, Apply disabled
+  thereafter. Status: "Colours stored and verified, but effect mode
+  switch was not verified".
+- Conclusion: this firmware normalises per-key mode 128 (0x80) to
+  mode 20 (Per-key table A) — it does NOT read back 0 as Keymotion's
+  generic quirk note suggested. 20/21/128 all show the per-key table.
+- v1.3.3 response: compare accepts written 20/21/128 reading back
+  20/21/128/0 with a logged note (off/built-in modes strict);
+  mode-switch read-back differences no longer close the gate;
+  duplicate 128 dropdown entry removed. NOT yet hardware-tested —
+  retest: apply a design, then apply again without reconnecting.
+
+## Light-bar calibration round 1 (2026-12-23, v1.4.0, wired)
+- 7 wizard captures, Fn+Enter between each: system-options (0x11,
+  56 B) and lighting-effect (0x13, 16 B) identical every step —
+  "no bytes changed" 7/7. Effect block throughout:
+  `14 FF FF FF 00 00 00 00 01 03 04 00 00 00 00 00` (mode 20 per-key).
+- Conclusion: bar state is not in 0x11/0x13 (presses assumed
+  registered; bar was seen cycling incl. off in the earlier test).
+- v1.4.1 response: round-2 wizard captures ALL documented read
+  blocks each step (0x10/0x11/0x13/0x12/0x16/0x1C/0x14/0x33/0x15),
+  diffs all, missing-block tolerant, compact copy format, UI asks to
+  confirm the bar visibly changes per press. NOT yet hardware-tested.
+
+## Light-bar calibration round 2 + official driver (2026-12-23, v1.4.1, wired)
+- 7 wizard captures, Fn+Enter between each, bar visibly cycling
+  (author-confirmed): ALL 9 documented read blocks (0x10/0x11/0x13/
+  0x12/0x16/0x1C/0x14/0x33/0x15) byte-identical every step.
+  Bar state is not exposed via documented AA reads.
+- Author reports the OFFICIAL driver has a light-bar option, but
+  using it disconnects the keyboard. A vendor command likely exists;
+  its bytes are undocumented in community sources (round-3 research,
+  docs/light-bar.md). No guessed write implemented.
+- v1.4.2 response: round-3 passive-listen wizard (6s windows,
+  records input reports during Fn+Enter, read-only) + honest UI
+  copy. NOT yet hardware-tested.
+
+## v1.5.0 pending hardware tests (built 2026-12-23, not yet run)
+- Light-bar round 4: 12-block calibration incl. light-box 0x1B /
+  side-light 0x1D across Fn+Enter (read-only) — identifies block +
+  mode values if exposed. Experimental 0x2B/0x2D write only after.
+- Macros: write a harmless text macro (cmd 0x25), read-back verify,
+  bind + play. System settings: one field at a time (polling change
+  re-enumerates USB). Musical Rhythm live frames wired. Second
+  colour, game presets, live mirror, onboard profile (only if
+  maxProfile > 1 reported).

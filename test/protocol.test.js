@@ -164,7 +164,7 @@ test('v0.4 echo + read-back comparison with documented quirks', () => {
 
 test('v1.0 write allowlist: only documented cmds buildable', () => {
   for (const cmd of [0x22, 0x26, 0x24, 0x32, 0x34]) assert.ok(p.WRITE_CMD_ALLOWLIST.has(cmd));
-  for (const cmd of [0x0f, 0x25, 0x21, 0x35, 0x51, 0x10])
+  for (const cmd of [0x0f, 0x35, 0x51, 0x10])
     assert.throws(() => p.buildWriteRequest(cmd, 0, new Uint8Array(16), true), /allowlist/);
   assert.throws(() => p.buildWriteRequest(0x50, 0, new Uint8Array(16), true), /FF67/);
 });
@@ -360,15 +360,20 @@ test('v1.2 dongle full config: whole-table writes chunk at 24B, 32B payload', ()
 });
 
 test('v1.2 per-transport gating: config writes both, screen wired-only', () => {
-  for (const cmd of [0x22, 0x23, 0x24, 0x26, 0x32, 0x34]) {
+  for (const cmd of [0x22, 0x23, 0x24, 0x26, 0x32, 0x34, 0x25, 0x21]) {
     assert.strictEqual(p.assertTransportWriteAllowed(cmd, 'wired'), true);
     assert.strictEqual(p.assertTransportWriteAllowed(cmd, 'dongle'), true);
+  }
+  // experimental light-box/side-light: wired only
+  for (const cmd of [0x2b, 0x2d]) {
+    assert.strictEqual(p.assertTransportWriteAllowed(cmd, 'wired'), true);
+    assert.throws(() => p.assertTransportWriteAllowed(cmd, 'dongle'), /wired-only/);
   }
   assert.strictEqual(p.assertTransportWriteAllowed(0x50, 'wired'), true);
   assert.throws(() => p.assertTransportWriteAllowed(0x50, 'dongle'), /wired-only.*FF67/);
   assert.throws(() => p.planTransportBlockWrite(0x50, new Uint8Array(4104), 'dongle'), /wired-only/);
   assert.throws(() => p.buildTransportWriteRequest(0x50, 0, new Uint8Array(16), true, 'dongle'), /wired-only/);
-  for (const cmd of [0x0f, 0x21, 0x25, 0x10]) {
+  for (const cmd of [0x0f, 0x10]) {
     assert.throws(() => p.assertTransportWriteAllowed(cmd, 'wired'), /allowlist/);
     assert.throws(() => p.assertTransportWriteAllowed(cmd, 'dongle'), /allowlist/);
   }
@@ -401,4 +406,95 @@ test('v1.2 transport reads: dongle 24B / wired 56B, strict reply length', () => 
   reply.set([0x55, 0x12, 24, 24, 0, 0, 0, 0], 0);
   assert.strictEqual(p.parseTransportReadReply(reply, 0x12, 24, 24, 'dongle').length, 24);
   assert.strictEqual(p.parseTransportReadReply(reply, 0x12, 24, 24, 'wired'), null);
+});
+
+test('v1.3.1 rainbow-only read-back normalisation accepted with note; others strict', () => {
+  const written = p.buildEffectBytes(Uint8Array.from([11,255,0,0,0,0,0,0,0,5,3,0,0,0,0,0]), {});
+  const rb = Uint8Array.from(written); rb[4]=0; rb[14]=0; rb[15]=0; rb[8]=1; // 2026-12-23 hardware result
+  const cmp = p.compareEffectReadback(written, rb);
+  assert.strictEqual(cmp.ok, true);
+  assert.deepStrictEqual(cmp.mismatches, []);
+  assert.match(cmp.notes[0], /rainbow normalised.*written=0 read=1/);
+  // rainbow + brightness mismatch still fails
+  rb[9]=4; const bad = p.compareEffectReadback(written, rb);
+  assert.strictEqual(bad.ok, false); assert.match(bad.mismatches[0], /brightness/);
+  // mode/speed/direction remain strict
+  for (const [i,v,name] of [[0,7,/mode/],[10,1,/speed/],[11,2,/direction/]]) {
+    const r2 = Uint8Array.from(written); r2[i]=v;
+    const c2 = p.compareEffectReadback(written, r2);
+    assert.strictEqual(c2.ok, false); assert.match(c2.mismatches.join(' '), name);
+  }
+});
+
+test('v1.3.3 per-key mode 128 reads back 20 on author unit; accepted with note', () => {
+  const cur = Uint8Array.from([11,255,255,255,0,0,0,0,1,6,3,0,0,0,0,0]);
+  const written = p.buildEffectBytes(cur, { mode: 0x80 });
+  // 2026-12-23 hardware: echo MATCH, read-back mode=20, gate closed.
+  for (const readMode of [20, 21, 0]) {
+    const rb = Uint8Array.from(written); rb[0] = readMode; rb[4] = 0; rb[14] = 0; rb[15] = 0;
+    const cmp = p.compareEffectReadback(written, rb);
+    assert.strictEqual(cmp.ok, true, '128 -> ' + readMode);
+    assert.match(cmp.notes.join(' '), /per-key mode normalised.*written=128 read=/);
+  }
+  // Written 20/21 (dropdown per-key entries) read back as per-key too.
+  for (const wMode of [20, 21]) {
+    const w = p.buildEffectBytes(cur, { mode: wMode });
+    const rb = Uint8Array.from(w); rb[0] = 20; rb[4] = 0; rb[14] = 0; rb[15] = 0;
+    assert.strictEqual(p.compareEffectReadback(w, rb).ok, true, wMode + ' -> 20');
+  }
+  // Strict elsewhere: off/built-in modes must read back exactly, and a
+  // per-key write reading back a built-in mode still fails.
+  for (const [wMode, rMode] of [[0, 20], [11, 20], [0x80, 11], [20, 11]]) {
+    const w = p.buildEffectBytes(cur, { mode: wMode });
+    const rb = Uint8Array.from(w); rb[0] = rMode; rb[4] = 0; rb[14] = 0; rb[15] = 0;
+    const cmp = p.compareEffectReadback(w, rb);
+    assert.strictEqual(cmp.ok, false, wMode + ' -> ' + rMode + ' must fail');
+    assert.match(cmp.mismatches.join(' '), /mode written=/);
+  }
+});
+
+test('v1.3.1 screen bytes pinned: 2-frame header, packets, RGB565-LE, padding', () => {
+  // 2x1 frames: [red, green] then [blue, white]
+  const f0 = Uint8Array.from([...p.rgbToRgb565le(255,0,0), ...p.rgbToRgb565le(0,255,0)]);
+  const f1 = Uint8Array.from([...p.rgbToRgb565le(0,0,255), ...p.rgbToRgb565le(255,255,255)]);
+  assert.deepStrictEqual(Array.from(f0), [0x00,0xf8, 0xe0,0x07]); // red, green LE
+  assert.deepStrictEqual(Array.from(f1), [0x1f,0x00, 0xff,0xff]); // blue, white LE
+  const img = p.buildScreenImage([f0, f1], 100);
+  assert.strictEqual(img.length, 256 + 8);
+  assert.deepStrictEqual(Array.from(img.slice(0,5)), [2, 50, 0, 0xff, 0xff]); // count, delay 100ms/2, terminator, FF pad
+  assert.ok(img.slice(3,256).every((b) => b === 0xff));
+  assert.deepStrictEqual(Array.from(img.slice(256)), [...f0, ...f1]);
+  const packets = p.buildScreenPackets([f0, f1], 100);
+  assert.strictEqual(packets.length, 1);
+  assert.deepStrictEqual(Array.from(packets[0].slice(0,8)), [0xaa,0x50,0,0,1,0,0x50,0x06]);
+  assert.deepStrictEqual(Array.from(packets[0].slice(8,13)), [2,50,0,0xff,0xff]);
+  assert.ok(packets[0].slice(8 + 264).every((b) => b === 0)); // zero tail padding (AA family)
+  // per-frame delays array
+  const img3 = p.buildScreenImage([f0, f1, f0], [100, 40, 999]);
+  assert.deepStrictEqual(Array.from(img3.slice(0,5)), [3, 50, 20, 0, 0xff]);
+});
+
+test('v1.3.1 single still duplicated; 128x128 packet plan', () => {
+  const frame = new Uint8Array(128*128*2).fill(0xff);
+  const prep = p.prepareScreenFrames([frame]);
+  assert.strictEqual(prep.duplicated, true);
+  assert.strictEqual(prep.frames.length, 2);
+  const packets = p.buildScreenPackets(prep.frames, 500);
+  assert.strictEqual(packets.length, 17); // 256 + 2*32768 = 65792 -> 17 chunks (was 9 for 1 frame)
+  assert.deepStrictEqual(Array.from(packets[0].slice(8,12)), [2, 250, 0, 0xff]);
+  assert.deepStrictEqual(Array.from(packets[16].slice(0,8)), [0xaa,0x50,16,0,17,0,0x50,0x06]);
+  assert.strictEqual(p.prepareScreenFrames([frame, frame]).duplicated, false);
+});
+
+test('v1.3.1 calibration frame + black fraction', () => {
+  const f = p.buildCalibrationFrame(128, 128);
+  assert.strictEqual(f.length, 128*128*2);
+  const px = (x,y) => [f[(y*128+x)*2], f[(y*128+x)*2+1]];
+  assert.deepStrictEqual(px(0,0), p.rgbToRgb565le(255,0,0));     // first colour bar = red
+  assert.deepStrictEqual(px(127,0), p.rgbToRgb565le(0,0,0));     // last bar = black
+  assert.deepStrictEqual(px(32,40), p.rgbToRgb565le(200,0,0));    // TL quadrant red
+  assert.deepStrictEqual(px(96,40), p.rgbToRgb565le(0,180,0));    // TR quadrant green
+  assert.deepStrictEqual(px(32,100), p.rgbToRgb565le(0,0,220));   // BL quadrant blue
+  assert.ok(p.frameBlackFraction(f) < 0.2);
+  assert.strictEqual(p.frameBlackFraction(new Uint8Array(128*128*2)), 1);
 });

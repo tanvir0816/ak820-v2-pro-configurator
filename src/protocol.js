@@ -122,7 +122,7 @@ function parseDeviceInfoReply(bytes) {
   // 2026-12-19: VID/PID echo matched; other fields are as-documented but
   // not independently confirmed on this firmware.
   const d = b.slice(8);
-  if (d.length >= 29) {
+  if (d.length >= 36) {
     result.fields = {
       macroMemoryBytes: d[2] | (d[3] << 8),
       vid: d[4] | (d[5] << 8),
@@ -134,6 +134,16 @@ function parseDeviceInfoReply(bytes) {
       chargeState: d[18],
       maxScreenFrames: d[22] | (d[23] << 8),
       screenOrientation: d[28],
+      // Bundle-derived extras (docs/official-parity.md #33/#36), read-only
+      // display: onboard profile slot/count, frame caps, versions.
+      currentProfile: d[19],
+      gifMaxFrames: d[24] | (d[25] << 8),
+      ledMaxFrames: d[26] | (d[27] << 8),
+      frameVersion: d[30],
+      lightingVersion: d[31],
+      firmwareStatus: d[32],
+      maxProfile: d[33],
+      tftColorByteOrder: d[35],
     };
     result.keymotionLayout = result.fields; // back-compat
   }
@@ -159,6 +169,13 @@ const READ_BLOCKS = [
   // Macros: 400-byte pointer table + blocks; full size = macroMemoryBytes
   // from device-info, read only when that value is sane (see renderer).
   { cmd: 0x15, name: 'macros', size: 400 },
+  // v1.5: light-box / side-light blocks (24 B). Command IDs + layout from
+  // receiver1/io.tesseract IO-HID-API.md (vendor layout.js transcription;
+  // registry matches every verified AA command). Read-only calibration
+  // round 4 reads these across Fn+Enter; writes are experimental-gated.
+  { cmd: 0x1b, name: 'light-box', size: 24 },
+  { cmd: 0x1d, name: 'side-light', size: 24 },
+  { cmd: 0x1f, name: 'factory-base-keymap', size: 512 },
 ];
 const READ_CMD_ALLOWLIST = new Set(READ_BLOCKS.map((b) => b.cmd));
 
@@ -209,7 +226,7 @@ function parseEffect(bytes) {
   const b = Array.from(bytes);
   if (b.length < 16) return { ok: false };
   return {
-    ok: true, mode: b[0], color: b.slice(1, 4), rainbow: b[8],
+    ok: true, mode: b[0], color: b.slice(1, 4), color2: b.slice(5, 8), rainbow: b[8],
     brightness: b[9], speed: b[10], direction: b[11],
     tailOk: b[14] === 0xaa && b[15] === 0x55, rawHex: toHex(b.slice(0, 16)),
   };
@@ -280,7 +297,10 @@ function buildEffectBytes(current, changes) {
   const color = c.color || [255,255,255];
   b[0] = c.mode; b[1] = color[0] & 0xff; b[2] = color[1] & 0xff; b[3] = color[2] & 0xff;
   b[4] = 0xff; // driverSetting, always FF in both encoders; reads back 00
-  // bytes 5-7 secondary color, 12 effectModeType, 13 reserved: preserved
+  if (changes && changes.color2) { // secondaryRGB, dual-colour effects
+    b[5] = changes.color2[0] & 0xff; b[6] = changes.color2[1] & 0xff; b[7] = changes.color2[2] & 0xff;
+  }
+  // byte 12 effectModeType, 13 reserved: preserved
   b[8] = c.rainbow ? 1 : 0; b[9] = c.brightness; b[10] = c.speed; b[11] = c.direction;
   b[14] = 0xaa; b[15] = 0x55;
   return b;
@@ -303,19 +323,38 @@ function verifyEffectEcho(reply, effectBytes) {
   return effectBytes.every((v, i) => b[8 + i] === v);
 }
 
-/** Read-back comparison allowing documented quirks: modes 0/20/21/0x80 all
- * read as 0; custom color reads FFFFFF; byte4/tail read 00. Everything else
- * (rainbow/brightness/speed/direction, and mode when not in the quirk set)
- * must match exactly. Returns {ok, mismatches[]}. */
+/** Read-back comparison allowing documented/observed quirks: modes
+ * 20/21/0x80 are the per-key-table modes (Keymotion): on the author's
+ * unit 2026-12-23 writing mode 128 echoed byte-for-byte and read back
+ * mode 20 (Per-key table A), which the old compare rejected, closing
+ * the write gate after a verified per-key apply. Any per-key mode
+ * written (20/21/128) reading back as another per-key mode or 0 is
+ * therefore accepted with a logged note; mode 0 (off) and built-in
+ * modes stay strict. Custom color reads FFFFFF; byte4/tail read
+ * 00. Rainbow (byte 8, colorMode in vendor terms — multi-state, not a
+ * plain boolean) is normalised by this firmware: on the author's unit
+ * 2026-12-23 a lighting write echoed byte-for-byte yet read back
+ * rainbow written=0 read=1 (mode/brightness/speed/direction verified),
+ * so a rainbow-only difference is accepted and reported in `notes`,
+ * never silently. Mode/brightness/speed/direction stay strict.
+ * Returns {ok, mismatches[], notes[]}. */
 function compareEffectReadback(written, readBack) {
   const w = parseEffect(written), r = parseEffect(readBack);
-  const mismatches = [];
-  const quirkModes = [0, 20, 21, 0x80];
-  const modeOk = quirkModes.includes(w.mode) ? r.mode === 0 : r.mode === w.mode;
+  const mismatches = [], notes = [];
+  const perKeyModes = [20, 21, 0x80];
+  const modeOk = perKeyModes.includes(w.mode)
+    ? perKeyModes.includes(r.mode) || r.mode === 0
+    : r.mode === w.mode;
   if (!modeOk) mismatches.push('mode written=' + w.mode + ' read=' + r.mode);
-  for (const k of ['rainbow','brightness','speed','direction'])
+  else if (r.mode !== w.mode)
+    notes.push('per-key mode normalised by firmware: written=' + w.mode + ' read=' + r.mode +
+      ' (observed 2026-12-23: 128 -> 20 Per-key table A; 20/21/128 all show the per-key table)');
+  for (const k of ['brightness','speed','direction'])
     if (r[k] !== w[k]) mismatches.push(k + ' written=' + w[k] + ' read=' + r[k]);
-  return { ok: mismatches.length === 0, mismatches };
+  if (r.rainbow !== w.rainbow)
+    notes.push('rainbow normalised by firmware: written=' + w.rainbow + ' read=' + r.rainbow +
+      ' (observed 2026-12-23; byte 8 is colorMode, mode-dependent)');
+  return { ok: mismatches.length === 0, mismatches, notes };
 }
 
 function describeEffect(bytes) {
@@ -337,6 +376,21 @@ const WRITE_BLOCKS = {
   0x26: { name: 'fn-keymap', size: 512, readCmd: 0x16 },
   0x23: { name: 'lighting-effect', size: 16, readCmd: 0x13 },
   0x24: { name: 'per-key-colors', size: 512, readCmd: 0x14 },
+  // Macros (Keymotion AA): whole image = 400 B pointer table + blocks.
+  // Variable size, multiple of 4, capped at the author's reported macro
+  // memory (4608 B); editor-built images are capped far lower (912 B).
+  0x25: { name: 'macros', size: 4608, minSize: 400, variable: true, readCmd: 0x15 },
+  // System options / game mode (bundle-derived layout, docs/official-
+  // parity.md): whole 56 B from fresh read, unknown/HE/sleep bytes
+  // preserved by buildSystemOptionsBytes whitelist.
+  0x21: { name: 'system-options', size: 56, readCmd: 0x11 },
+  // Light box / side light (io.tesseract registry): EXPERIMENTAL, wired
+  // only, default off in UI. Official driver's light-box control
+  // disconnects the author's unit; mode values are undocumented, so the
+  // UI only writes back a fresh read with user-chosen fields changed and
+  // every unknown byte preserved. See docs/light-bar-deep-search.md.
+  0x2b: { name: 'light-box', size: 24, readCmd: 0x1b, experimental: true, wiredOnly: true },
+  0x2d: { name: 'side-light', size: 24, readCmd: 0x1d, experimental: true, wiredOnly: true },
   0x32: { name: 'live-frame', size: 512, readCmd: null }, // RAM only
   0x34: { name: 'clock', size: 24, readCmd: null },      // echo only, no read-back
   0x50: { name: 'screen-upload', size: 4104, readCmd: null, channel: 'FF67', experimental: true },
@@ -364,21 +418,46 @@ function buildWriteRequest(cmd, addr, data, last) {
 /** Whole-table write plan: chunks from addr 0 upward, 56B each.
  * Flash pages erase at page-start chunks; mid-table patches would AND
  * with old data, so partial writes are refused by requiring full size. */
+function assertWriteSize(cmd, spec, len) {
+  if (cmd === 0x32) {
+    if (len < 4 || len > 512 || len % 4 !== 0)
+      throw new Error('live frame must be 4..512 bytes, multiple of 4');
+    return;
+  }
+  if (spec.variable) {
+    if (len < spec.minSize || len > spec.size || len % 4 !== 0)
+      throw new Error(spec.name + ' image must be ' + spec.minSize + '..' + spec.size +
+        ' bytes, multiple of 4, got ' + len);
+    return;
+  }
+  if (len !== spec.size)
+    throw new Error(spec.name + ' must be written whole (' + spec.size + ' bytes), got ' + len);
+}
+/** Chunk addresses for a whole-table write. Flash erases a 1 KB page when
+ * a chunk STARTS at its boundary, and ANDs otherwise (Keymotion AA), so
+ * chunks are split to land exactly on 1024/2048/... boundaries — 56-byte
+ * (or 24-byte dongle) chunks never land there on their own. This matters
+ * for macro images over 1 KB; smaller tables are unaffected. */
+function planChunkAddrs(len, maxData) {
+  const addrs = [];
+  let addr = 0;
+  while (addr < len) {
+    const nextPage = (Math.floor(addr / 1024) + 1) * 1024;
+    const sliceLen = Math.min(maxData, len - addr, nextPage - addr);
+    addrs.push({ addr, len: sliceLen, last: addr + sliceLen >= len });
+    addr += sliceLen;
+  }
+  return addrs;
+}
 function planBlockWrite(cmd, data) {
   const spec = WRITE_BLOCKS[cmd];
   if (!spec) throw new Error('Refused write cmd 0x' + cmd.toString(16));
   const d = Uint8Array.from(data);
-  if (cmd !== 0x32 && d.length !== spec.size)
-    throw new Error(spec.name + ' must be written whole (' + spec.size + ' bytes), got ' + d.length);
-  if (cmd === 0x32 && (d.length < 4 || d.length > 512 || d.length % 4 !== 0))
-    throw new Error('live frame must be 4..512 bytes, multiple of 4');
-  const chunks = [];
-  for (let addr = 0; addr < d.length; addr += 56) {
-    const slice = d.slice(addr, addr + 56);
-    const last = addr + slice.length >= d.length;
-    chunks.push({ addr, len: slice.length, last, data: slice, request: buildWriteRequest(cmd, addr, slice, last) });
-  }
-  return chunks;
+  assertWriteSize(cmd, spec, d.length);
+  return planChunkAddrs(d.length, 56).map(({ addr, len, last }) => {
+    const slice = d.slice(addr, addr + len);
+    return { addr, len, last, data: slice, request: buildWriteRequest(cmd, addr, slice, last) };
+  });
 }
 
 function verifyWriteEcho(reply, cmd, addr, data) {
@@ -444,6 +523,11 @@ for (const [name, btn] of [['Mouse Left',1],['Mouse Right',2],['Mouse Middle',4]
 ASSIGNMENTS.push({ name: 'Wheel Up', entry: [0x01, 0x03, 0x01, 0x00], group: 'Mouse' });
 ASSIGNMENTS.push({ name: 'Wheel Down', entry: [0x01, 0x03, 0xff, 0x00], group: 'Mouse' });
 ASSIGNMENTS.push({ name: 'Factory default', entry: [0, 0, 0, 0], group: 'Special' });
+// Macro playback entries: 06 SLOT MODE COUNT (Keymotion AA). Mode 0 = once,
+// 1 = COUNT times, 2 = until pressed again. Modes 3/4 exist in firmware
+// (while held / step-by-step) but are not offered: untested in community.
+for (let slot = 0; slot < 20; slot++)
+  ASSIGNMENTS.push({ name: 'Macro ' + slot + ' (play once)', entry: [0x06, slot, 0, 0], group: 'Macros' });
 
 const MODIFIER_BITS = { ctrl: 0x01, shift: 0x02, alt: 0x04, gui: 0x08, rctrl: 0x10, rshift: 0x20, ralt: 0x40, rgui: 0x80 };
 function withModifiers(entry, mods) {
@@ -566,16 +650,38 @@ const DONGLE_CANDIDATES = [
 /** Screen upload (FF67, cmd 50, EXPERIMENTAL for 80B1): 4104-byte packets
  * AA 50 pktNumLE pktCountLE 50 06 + 4096 image bytes, zero-padded last.
  * Image: 256-byte header (frame count, per-frame delay in 2ms units for
- * every frame but the last, 0, FF) + RGB565-LE frames. Geometry: OpenKey sonix-aa55 hardcodes 128x128 RGB565 for FF67;
- * AK820 V2 Pro 0.9" panel resolution is undocumented, 128x128 is the
- * best-supported inference. Frames capped at 140 in UI despite
- * maxFrames=255 (exceeding a sibling board's limit overwrote menu graphics). */
+ * every frame but the last, 0, FF) + RGB565-LE frames. This byte layout
+ * matches every AA/FF67 source found (vendor web-driver Rt() via
+ * wsclx/ak820pro-modder PROTOCOL.md; fromagge/ak820-screen recovered
+ * vendor driver, hardware-tested on 800A FF67; Keymotion AA docs).
+ * Legacy FF13 family (igordev96, deddroid/ak820-rs) differs: one delay
+ * byte per frame incl. the last (min 1), FF tail padding, announce/
+ * commit on FF13 — a different protocol, not ported here.
+ * Delay-unit conflict: wsclx reads vendor delay*5 as 5ms units;
+ * fromagge/Keymotion say 2ms units. Unresolved; affects speed only.
+ * Geometry: 128x128 RGB565 is proven for AK820 Pro FF67 boards; the
+ * V2 Pro 0.9" panel resolution is undocumented, so 128x128 remains an
+ * inference. Frames capped at 140 in UI despite maxFrames=255
+ * (exceeding a sibling board's limit overwrote menu graphics).
+ *
+ * 2026-12-23 hardware result (author's unit, wired, v1.2.0): a 1-frame
+ * GIF (the file itself has 1 frame) uploaded twice at 128x128, all
+ * 9 packets acked 55 41 each time, yet the GIF page was black while
+ * clock/menu pages worked. A 1-frame header is [01 00 FF...]: under AA
+ * semantics byte 1 is the terminator, but under the legacy reading it
+ * is frame 0's duration = 0, which may make firmware skip/blank the
+ * only frame. prepareScreenFrames() therefore duplicates a single
+ * still into 2 identical frames (header [02 delay 00 FF...]) so the
+ * first frame always carries a non-zero duration under either
+ * reading. This is a workaround for an unproven edge case, NOT
+ * hardware-verified; the calibration still exists to test it. */
 function buildScreenImage(frames, delayMs) {
   if (!frames.length || frames.length > 140) throw new Error('frames must be 1..140');
   const header = new Uint8Array(256);
   header[0] = frames.length;
-  const delayUnits = Math.max(1, Math.min(255, Math.round(delayMs / 2)));
-  for (let i = 0; i < frames.length - 1; i++) header[1 + i] = delayUnits;
+  const delays = Array.isArray(delayMs) ? delayMs : frames.map(() => delayMs);
+  for (let i = 0; i < frames.length - 1; i++)
+    header[1 + i] = Math.max(1, Math.min(255, Math.round((delays[i] || 100) / 2)));
   header[frames.length] = 0;
   header.fill(0xff, frames.length + 1);
   const total = 256 + frames.reduce((n, f) => n + f.length, 0);
@@ -600,6 +706,60 @@ function buildScreenPackets(frames, delayMs) {
     packets.push(pkt);
   }
   return packets;
+}
+/** A single still is duplicated so header byte 1 is a real non-zero
+ * frame duration instead of the 0 terminator (see above). Returns
+ * {frames, duplicated}; multi-frame input passes through unchanged. */
+function prepareScreenFrames(frames) {
+  if (!frames.length) throw new Error('frames must be 1..140');
+  if (frames.length === 1) return { frames: [frames[0], frames[0]], duplicated: true };
+  return { frames, duplicated: false };
+}
+function rgbToRgb565le(r, g, b) {
+  const v = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3);
+  return [v & 0xff, (v >> 8) & 0xff];
+}
+/** Fraction of near-black pixels in an RGB565-LE frame (0..1). Used to
+ * warn before uploading a frame that would look black on the panel
+ * (e.g. transparent/dark source composited over black). */
+function frameBlackFraction(frame) {
+  let black = 0; const n = Math.floor(frame.length / 2);
+  for (let i = 0; i < n; i++) {
+    const v = frame[i * 2] | (frame[i * 2 + 1] << 8);
+    if (((v >> 11) & 31) <= 1 && ((v >> 5) & 63) <= 2 && (v & 31) <= 1) black++;
+  }
+  return n ? black / n : 1;
+}
+/** Built-in calibration still (RGB565-LE, w x h): one upload reveals
+ * geometry/orientation/colour order. Layout: top colour bars
+ * R G B W C M Y K left-to-right; quadrant fields TL red, TR green,
+ * BL blue, BR white below the bars; distinct corner blocks (TL small
+ * white, TR medium black, BL large yellow, BR cyan ring on white);
+ * black centre cross; white diagonal TL->BR. Asymmetric on both axes
+ * so flips/rotation/cropping are identifiable from a photo. */
+function buildCalibrationFrame(w, h) {
+  const out = new Uint8Array(w * h * 2);
+  const bars = [[255,0,0],[0,255,0],[0,0,255],[255,255,255],[0,255,255],[255,0,255],[255,255,0],[0,0,0]];
+  const barH = Math.max(4, Math.round(h / 8));
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let rgb;
+    if (y < barH) rgb = bars[Math.min(7, Math.floor(x / w * 8))];
+    else if (x < w / 2 && y < h / 2) rgb = [200, 0, 0];
+    else if (x >= w / 2 && y < h / 2) rgb = [0, 180, 0];
+    else if (x < w / 2) rgb = [0, 0, 220];
+    else rgb = [240, 240, 240];
+    const s = Math.max(4, Math.round(Math.min(w, h) / 16));
+    if (x < s && y >= barH && y < barH + s) rgb = [255, 255, 255];            // TL small white
+    if (x >= w - 2 * s && y >= barH && y < barH + 2 * s) rgb = [0, 0, 0];     // TR medium black
+    if (x < 3 * s && y >= h - 3 * s) rgb = [255, 255, 0];                     // BL large yellow
+    if (x >= w - 3 * s && y >= h - 3 * s &&
+        (x < w - 2 * s || x >= w - s || y < h - 2 * s || y >= h - s)) rgb = [0, 255, 255]; // BR cyan ring
+    if (Math.abs(x - y * w / h) < 1.5 && y >= barH) rgb = [255, 255, 255];    // diagonal
+    if (Math.abs(x - w / 2) < 2 || Math.abs(y - h / 2) < 2) rgb = [0, 0, 0];  // centre cross
+    const [lo, hi] = rgbToRgb565le(rgb[0], rgb[1], rgb[2]);
+    const i = (y * w + x) * 2; out[i] = lo; out[i + 1] = hi;
+  }
+  return out;
 }
 
 /** Dongle probe v2 (0C45:FEFC HS USB Dongle, FF80:0001 ONLY).
@@ -679,6 +839,9 @@ function assertTransportWriteAllowed(cmd, transport) {
     throw new Error('Refused: screen upload (cmd 50) is wired-only — it needs the FF67 channel, which the 2.4GHz dongle does not expose. Plug in USB-C for screen image/GIF.');
   if (!WRITE_CMD_ALLOWLIST.has(cmd))
     throw new Error('Refused: AA write command 0x' + cmd.toString(16) + ' is not on the allowlist.');
+  if (WRITE_BLOCKS[cmd] && WRITE_BLOCKS[cmd].wiredOnly && transport !== 'wired')
+    throw new Error('Refused: ' + WRITE_BLOCKS[cmd].name + ' write (cmd ' + cmd.toString(16) +
+      ') is experimental and wired-only; dongle behaviour is undocumented. Plug in USB-C.');
   return true;
 }
 function buildTransportReadRequest(cmd, addr, len, last, transport = 'wired') {
@@ -736,18 +899,12 @@ function planTransportBlockWrite(cmd, data, transport = 'wired') {
   if (cmd === 0x50) throw new Error('Screen packets use buildScreenPackets() on FF67, never the command channel.');
   const block = WRITE_BLOCKS[cmd];
   const d = Uint8Array.from(data);
-  if (cmd !== 0x32 && d.length !== block.size)
-    throw new Error(block.name + ' must be written whole (' + block.size + ' bytes), got ' + d.length);
-  if (cmd === 0x32 && (d.length < 4 || d.length > 512 || d.length % 4 !== 0))
-    throw new Error('live frame must be 4..512 bytes, multiple of 4');
-  const chunks = [];
-  for (let addr = 0; addr < d.length; addr += spec.maxData) {
-    const slice = d.slice(addr, addr + spec.maxData);
-    const last = addr + slice.length >= d.length;
-    chunks.push({ addr, len: slice.length, last, data: slice,
-      request: buildTransportWriteRequest(cmd, addr, slice, last, transport) });
-  }
-  return chunks;
+  assertWriteSize(cmd, block, d.length);
+  return planChunkAddrs(d.length, spec.maxData).map(({ addr, len, last }) => {
+    const slice = d.slice(addr, addr + len);
+    return { addr, len, last, data: slice,
+      request: buildTransportWriteRequest(cmd, addr, slice, last, transport) };
+  });
 }
 function verifyTransportWriteEcho(reply, cmd, addr, data, transport = 'wired') {
   const spec = transportSpec(transport);
@@ -773,7 +930,271 @@ function verifyDongleEffectEcho(reply, effectBytes) {
 }
 
 
-const __exports = { KNOWN_CANDIDATES, VERIFIED_WIRED, parseHexId, formatHexId, describeDevice, assertWriteAllowed, UnverifiedWriteError, writes, buildDeviceInfoRequest, parseDeviceInfoReply, toHex, READ_BLOCKS, READ_CMD_ALLOWLIST, buildReadRequest, planBlockRead, parseReadReply, parseEffect, parseKeymap, parseColorTable, parseMacroTable, EFFECT_WRITE_CMD, EFFECT_RANGES, buildEffectBytes, buildEffectWriteRequest, verifyEffectEcho, compareEffectReadback, describeEffect, WRITE_BLOCKS, WRITE_CMD_ALLOWLIST, buildWriteRequest, planBlockWrite, verifyWriteEcho, diffSlots, compareKeymapReadback, compareTableReadback, ASSIGNMENTS, MODIFIER_BITS, withModifiers, describeEntry, PROTECTED_SLOTS, assertKeymapWriteSafe, buildColorTable, parseColorTableFull, buildClockBytes, EFFECT_NAMES, makeProfile, parseProfile, PROFILE_BLOCKS, DONGLE_CANDIDATES, buildScreenImage, buildScreenPackets, DONGLE_PROBE_VARIANTS, buildDongleProbeRequest, parseDongleProbeReply, DONGLE_PAYLOAD, DONGLE_MAX_DATA, buildDongleReadRequest, planDongleBlockRead, parseDongleReadReply, buildDongleEffectWriteRequest, verifyDongleEffectEcho, TRANSPORTS, transportSpec, assertTransportWriteAllowed, buildTransportReadRequest, planTransportBlockRead, parseTransportReadReply, buildTransportWriteRequest, planTransportBlockWrite, verifyTransportWriteEcho };
+/** --- v1.5: light box / side light (24 B blocks) ---
+ * Layout (receiver1/io.tesseract IO-HID-API.md, vendor layout.js
+ * transcription): [0]=mode, [1..3]=RGB, [8]=colorMode, [9]=brightness,
+ * [10]=speed; bytes 4-7 and 11-23 unnamed/reserved. Unlike the main
+ * effect there is NO documented forced FF byte, secondary colour,
+ * direction or AA55 tail — so buildLightBoxBytes preserves every byte
+ * it does not explicitly change, from a fresh read. Mode VALUES for the
+ * 7 official effects are undocumented; ranges below are UI guards, not
+ * firmware facts, and the write stays experimental + wired-only. */
+const LIGHT_BOX_BLOCKS = {
+  'light-box': { readCmd: 0x1b, writeCmd: 0x2b },
+  'side-light': { readCmd: 0x1d, writeCmd: 0x2d },
+};
+function parseLightBox(bytes) {
+  const b = Array.from(bytes || []);
+  if (b.length < 24) return { ok: false };
+  return { ok: true, mode: b[0], color: b.slice(1, 4), colorMode: b[8],
+    brightness: b[9], speed: b[10], rawHex: toHex(b.slice(0, 24)),
+    allZero: b.slice(0, 24).every((v) => v === 0) };
+}
+function buildLightBoxBytes(current, changes) {
+  const b = Uint8Array.from((current || []).slice(0, 24));
+  if (b.length < 24) throw new Error('current light-box block must be 24 bytes (fresh read required)');
+  const c = { ...parseLightBox(b), ...changes };
+  if (!Number.isInteger(c.mode) || c.mode < 0 || c.mode > 15)
+    throw new Error('light-box mode must be 0..15 (values undocumented; calibration round 4 maps them)');
+  for (const [k, hi] of [['brightness', 6], ['speed', 5], ['colorMode', 1]])
+    if (!Number.isInteger(c[k]) || c[k] < 0 || c[k] > hi)
+      throw new Error('light-box ' + k + ' must be 0..' + hi + ' (range unverified on this firmware)');
+  const color = c.color || [255, 255, 255];
+  b[0] = c.mode; b[1] = color[0] & 0xff; b[2] = color[1] & 0xff; b[3] = color[2] & 0xff;
+  b[8] = c.colorMode; b[9] = c.brightness; b[10] = c.speed;
+  return b; // bytes 4-7, 11-23 preserved exactly as read
+}
+function describeLightBox(bytes) {
+  const e = parseLightBox(bytes);
+  if (!e.ok) return 'unreadable';
+  const hex = (v) => v.toString(16).toUpperCase().padStart(2, '0');
+  return 'mode=' + e.mode + ' color=#' + e.color.map(hex).join('') +
+    ' colorMode=' + e.colorMode + ' brightness=' + e.brightness + ' speed=' + e.speed +
+    (e.allZero ? ' (all zero — block may be unimplemented or off)' : '');
+}
+
+/** --- v1.5: macros (cmd 0x15 read / 0x25 write) ---
+ * Image (Keymotion AA): addresses 0..399 = 100 LE u32 block addresses
+ * (0 = empty slot); from 400, one block per macro: 4-byte header whose
+ * first two bytes hold TWICE the entry count, then 4-byte entries
+ * DELAY_LO DELAY_HI CODE FLAG. FLAG top bit = press, clear = release;
+ * type bits: 1 mouse button (90/10), 2 wheel (A0/20), 3 keyboard usage
+ * (B0/30). Delay = pause AFTER the entry, 5..65535 ms (last may be 0).
+ * Vendor tool caps blocks at 512 B total (image <= 912 B, one flash
+ * page); this app's editor keeps that cap. Restores of larger profile
+ * images are allowed up to reported macro memory with page-aligned
+ * chunking (planChunkAddrs). */
+const MACRO_TABLE_BYTES = 400;
+const MACRO_EDITOR_MAX_IMAGE = 912;
+const MACRO_FLAG = { keyPress: 0xb0, keyRelease: 0x30, mousePress: 0x90,
+  mouseRelease: 0x10, wheelPress: 0xa0, wheelRelease: 0x20 };
+function parseMacroImage(bytes) {
+  const b = Uint8Array.from(bytes || []);
+  const macros = [];
+  for (let slot = 0; slot < 100; slot++) {
+    const addr = (b[slot * 4] | (b[slot * 4 + 1] << 8) |
+      (b[slot * 4 + 2] << 16) | (b[slot * 4 + 3] << 24)) >>> 0;
+    if (!addr) continue;
+    if (addr < MACRO_TABLE_BYTES || addr + 4 > b.length) {
+      macros.push({ slot, addr, ok: false, reason: 'pointer outside image', events: [] });
+      continue;
+    }
+    const count2 = b[addr] | (b[addr + 1] << 8);
+    const entries = Math.floor(count2 / 2);
+    const events = [];
+    let ok = count2 % 2 === 0 && addr + 4 + entries * 4 <= b.length;
+    for (let i = 0; ok && i < entries; i++) {
+      const o = addr + 4 + i * 4;
+      events.push({ delay: b[o] | (b[o + 1] << 8), code: b[o + 2], flag: b[o + 3] });
+    }
+    macros.push({ slot, addr, ok, entries, events,
+      headerTail: [b[addr + 2], b[addr + 3]] });
+  }
+  return { macros, imageBytes: b.length };
+}
+function buildMacroImage(macros, opts = {}) {
+  const maxImage = opts.maxImage || MACRO_EDITOR_MAX_IMAGE;
+  const list = (macros || []).filter((m) => m && m.events && m.events.length);
+  const slots = new Set();
+  const blocks = [];
+  let offset = MACRO_TABLE_BYTES;
+  for (const m of list) {
+    if (!Number.isInteger(m.slot) || m.slot < 0 || m.slot > 99)
+      throw new Error('macro slot must be 0..99');
+    if (slots.has(m.slot)) throw new Error('duplicate macro slot ' + m.slot);
+    slots.add(m.slot);
+    if (m.events.length > 500) throw new Error('macro ' + m.slot + ': too many events');
+    const block = new Uint8Array(4 + m.events.length * 4);
+    const count2 = m.events.length * 2;
+    block[0] = count2 & 0xff; block[1] = (count2 >> 8) & 0xff;
+    // header bytes 2-3: preserved when re-encoding a parsed macro
+    if (m.headerTail) { block[2] = m.headerTail[0] & 0xff; block[3] = m.headerTail[1] & 0xff; }
+    m.events.forEach((e, i) => {
+      const delay = Math.max(0, Math.min(65535, Math.round(e.delay || 0)));
+      const o = 4 + i * 4;
+      block[o] = delay & 0xff; block[o + 1] = (delay >> 8) & 0xff;
+      block[o + 2] = e.code & 0xff; block[o + 3] = e.flag & 0xff;
+    });
+    blocks.push({ slot: m.slot, addr: offset, block });
+    offset += block.length;
+  }
+  if (offset > maxImage)
+    throw new Error('macro image ' + offset + ' B exceeds cap ' + maxImage +
+      ' B (vendor tool keeps blocks within 512 B); shorten macros');
+  const image = new Uint8Array(Math.max(MACRO_TABLE_BYTES, offset));
+  for (const { slot, addr, block } of blocks) {
+    image[slot * 4] = addr & 0xff; image[slot * 4 + 1] = (addr >> 8) & 0xff;
+    image[slot * 4 + 2] = (addr >> 16) & 0xff; image[slot * 4 + 3] = (addr >> 24) & 0xff;
+    image.set(block, addr);
+  }
+  return image;
+}
+/** Compare macro read-back semantically: pointer table + blocks must
+ * match the written image for its length; trailing bytes beyond the
+ * image (old longer macros) are reported, not silently accepted. */
+function compareMacroReadback(written, readBack) {
+  const mismatches = [];
+  const n = Math.min(written.length, readBack.length);
+  for (let i = 0; i < n; i++)
+    if (written[i] !== readBack[i]) { mismatches.push({ slot: Math.floor(i / 4), at: i }); break; }
+  if (readBack.length < written.length) mismatches.push({ slot: -1, at: readBack.length });
+  return { ok: mismatches.length === 0, mismatches, notes: [] };
+}
+const CHAR_TO_HID = (() => {
+  const map = {};
+  'abcdefghijklmnopqrstuvwxyz'.split('').forEach((ch, i) => { map[ch] = [0x04 + i, false]; map[ch.toUpperCase()] = [0x04 + i, true]; });
+  '1234567890'.split('').forEach((ch, i) => { map[ch] = [0x1e + i, false]; });
+  '!@#$%^&*()'.split('').forEach((ch, i) => { map[ch] = [0x1e + i, true]; });
+  Object.assign(map, {
+    ' ': [0x2c, false], '\n': [0x28, false], '\t': [0x2b, false],
+    '-': [0x2d, false], '_': [0x2d, true], '=': [0x2e, false], '+': [0x2e, true],
+    '[': [0x2f, false], '{': [0x2f, true], ']': [0x30, false], '}': [0x30, true],
+    '\\': [0x31, false], '|': [0x31, true], ';': [0x33, false], ':': [0x33, true],
+    "'": [0x34, false], '"': [0x34, true], '`': [0x35, false], '~': [0x35, true],
+    ',': [0x36, false], '<': [0x36, true], '.': [0x37, false], '>': [0x37, true],
+    '/': [0x38, false], '?': [0x38, true],
+  });
+  return map;
+})();
+/** Text -> macro events (press/release per char, Shift held for shifted
+ * chars). Delay after each release = delayMs (min 5 except final entry). */
+function textToMacroEvents(text, delayMs = 30) {
+  const events = [];
+  const delay = Math.max(5, Math.min(65535, Math.round(delayMs) || 30));
+  for (const ch of String(text || '')) {
+    const hit = CHAR_TO_HID[ch];
+    if (!hit) throw new Error('character not mappable to a US-layout key: ' + JSON.stringify(ch));
+    const [usage, shift] = hit;
+    if (shift) events.push({ delay: 5, code: 0xe1, flag: MACRO_FLAG.keyPress });
+    events.push({ delay: 5, code: usage, flag: MACRO_FLAG.keyPress });
+    events.push({ delay, code: usage, flag: MACRO_FLAG.keyRelease });
+    if (shift) events.push({ delay: 5, code: 0xe1, flag: MACRO_FLAG.keyRelease });
+  }
+  if (events.length) events[events.length - 1].delay = 0;
+  return events;
+}
+function describeMacroEvents(events) {
+  const names = {};
+  for (const a of ASSIGNMENTS)
+    if (a.entry[0] === 0x02 && a.entry[1] === 0 && !(a.entry[2] in names)) names[a.entry[2]] = a.name;
+  const parts = [];
+  for (const e of events || []) {
+    const press = (e.flag & 0x80) !== 0;
+    const type = (e.flag >> 4) & 0x7;
+    if (type === 3 && press) parts.push(names[e.code] || 'Key 0x' + e.code.toString(16).toUpperCase());
+    else if (type === 1 && press) parts.push('Mouse' + e.code);
+    else if (type === 2 && press) parts.push('Wheel' + e.code);
+  }
+  return parts.join(' ');
+}
+
+/** Direction codes per effect (Keymotion AA measured table; code 2
+ * behaves like 1, code 3 like 0). Modes not listed ignore direction. */
+const DIRECTION_LABELS = {
+  10: ['Down', 'Up', 'Up (=1)', 'Down (=0)'],
+  11: ['Right', 'Left', 'Left (=1)', 'Right (=0)'],
+  12: ['Counter-clockwise', 'Clockwise', 'Clockwise (=1)', 'Counter-clockwise (=0)'],
+  16: ['Forward', 'Backward', 'Backward (=1)', 'Forward (=0)'],
+  18: ['Up-right', 'Down-left', 'Down-left (=1)', 'Up-right (=0)'],
+};
+function directionLabels(mode) {
+  return DIRECTION_LABELS[mode] || ['0', '1', '2', '3'];
+}
+
+
+/** --- v1.5: system options / game mode (0x11 read / 0x21 write, 56 B) ---
+ * Layout bundle-derived, corroborated by author's unit read
+ * 00 00 00 05 02 06 00... (locks 0, sleep 5, keyDelay 2, reportRate 6 =
+ * 8000 Hz, systemMode Windows). See docs/official-parity.md.
+ * buildSystemOptionsBytes whitelists editable fields; sleep byte 3 is
+ * NEVER written (encoding conflict: minutes vs preset index), HE bytes
+ * 8/9/11/14 and all reserved bytes are preserved from the fresh read. */
+const SYSTEM_OPTION_FIELDS = {
+  gameModeLocks: { byte: 1, min: 0, max: 7 },      // bit0 Win, bit1 Alt+Tab, bit2 Alt+F4
+  keyDelay: { byte: 4, min: 1, max: 5 },           // debounce index
+  reportRate: { byte: 5, values: [3, 4, 5, 6] },   // 1K/2K/4K/8K Hz; re-enumerates USB
+  systemMode: { byte: 6, min: 0, max: 3 },         // Win/macOS/iOS/Android
+  tftDisplayTime: { byte: 7, min: 0, max: 1 },     // 0=12h 1=24h
+  singleKeyWakeup: { byte: 15, min: 0, max: 1 },
+  pushButtonMode: { byte: 16, min: 0, max: 2 },    // knob: volume/kb bright/screen bright
+  nkroSwitch: { byte: 17, min: 0, max: 1 },
+};
+const REPORT_RATES = { 3: 1000, 4: 2000, 5: 4000, 6: 8000 };
+function parseSystemOptions(bytes) {
+  const b = Array.from(bytes || []);
+  if (b.length < 56) return { ok: false };
+  const out = { ok: true, rawHex: toHex(b.slice(0, 56)),
+    sleepTimeRaw: b[3], fnSwitch: b[2],
+    wirelessReportRate: b[18] | (b[19] << 8),
+    powerMode: b[20], officeMode: b[23], lightPositionControl: b[24] };
+  for (const [k, f] of Object.entries(SYSTEM_OPTION_FIELDS)) out[k] = b[f.byte];
+  out.reportRateHz = REPORT_RATES[out.reportRate] || null;
+  return out;
+}
+function buildSystemOptionsBytes(current, changes) {
+  const b = Uint8Array.from((current || []).slice(0, 56));
+  if (b.length < 56) throw new Error('current system-options must be 56 bytes (fresh read required)');
+  for (const [k, v] of Object.entries(changes || {})) {
+    const f = SYSTEM_OPTION_FIELDS[k];
+    if (!f) throw new Error('system option ' + k + ' is not editable ' +
+      '(sleep encoding unresolved; HE/reserved bytes are preserved, never written)');
+    if (f.values ? !f.values.includes(v) : (!Number.isInteger(v) || v < f.min || v > f.max))
+      throw new Error('system option ' + k + ' value out of documented range');
+    b[f.byte] = v;
+  }
+  return b;
+}
+function describeSystemOptions(bytes) {
+  const o = parseSystemOptions(bytes);
+  if (!o.ok) return 'unreadable';
+  const locks = [o.gameModeLocks & 1 ? 'Win' : null, o.gameModeLocks & 2 ? 'Alt+Tab' : null,
+    o.gameModeLocks & 4 ? 'Alt+F4' : null].filter(Boolean).join('+') || 'none';
+  return 'polling=' + (o.reportRateHz ? o.reportRateHz + 'Hz' : 'code ' + o.reportRate) +
+    ' keyDelay=' + o.keyDelay + ' system=' + ['Windows', 'macOS', 'iOS', 'Android'][o.systemMode] +
+    ' locks=' + locks + ' knob=' + ['volume', 'keyboard brightness', 'screen brightness'][o.pushButtonMode] +
+    ' clock=' + (o.tftDisplayTime ? '24h' : '12h') + ' nkro=' + o.nkroSwitch +
+    ' sleepRaw=' + o.sleepTimeRaw + ' (encoding unresolved: minutes or preset index)';
+}
+
+/** Onboard profile switch (bundle-derived): AA 90 n, n 1-based, success
+ * iff reply[2] === n. Only offered when device-info maxProfile > 1.
+ * Not a table write: no backup of other slots is possible from host. */
+function buildProfileSwitchRequest(n, maxProfile) {
+  if (!Number.isInteger(maxProfile) || maxProfile <= 1)
+    throw new Error('onboard profiles not reported by this keyboard (maxProfile<=1)');
+  if (!Number.isInteger(n) || n < 1 || n > maxProfile)
+    throw new Error('profile must be 1..' + maxProfile);
+  const req = new Uint8Array(64);
+  req[0] = 0xaa; req[1] = 0x90; req[2] = n;
+  return req;
+}
+function verifyProfileSwitchReply(reply, n) {
+  const b = Array.from(reply || []);
+  return b[0] === 0x55 && b[1] === 0x90 && b[2] === n;
+}
+
+
+const __exports = { KNOWN_CANDIDATES, VERIFIED_WIRED, parseHexId, formatHexId, describeDevice, assertWriteAllowed, UnverifiedWriteError, writes, buildDeviceInfoRequest, parseDeviceInfoReply, toHex, READ_BLOCKS, READ_CMD_ALLOWLIST, buildReadRequest, planBlockRead, parseReadReply, parseEffect, parseKeymap, parseColorTable, parseMacroTable, EFFECT_WRITE_CMD, EFFECT_RANGES, buildEffectBytes, buildEffectWriteRequest, verifyEffectEcho, compareEffectReadback, describeEffect, WRITE_BLOCKS, WRITE_CMD_ALLOWLIST, buildWriteRequest, planBlockWrite, verifyWriteEcho, diffSlots, compareKeymapReadback, compareTableReadback, ASSIGNMENTS, MODIFIER_BITS, withModifiers, describeEntry, PROTECTED_SLOTS, assertKeymapWriteSafe, buildColorTable, parseColorTableFull, buildClockBytes, EFFECT_NAMES, makeProfile, parseProfile, PROFILE_BLOCKS, DONGLE_CANDIDATES, buildScreenImage, buildScreenPackets, prepareScreenFrames, rgbToRgb565le, frameBlackFraction, buildCalibrationFrame, DONGLE_PROBE_VARIANTS, buildDongleProbeRequest, parseDongleProbeReply, DONGLE_PAYLOAD, DONGLE_MAX_DATA, buildDongleReadRequest, planDongleBlockRead, parseDongleReadReply, buildDongleEffectWriteRequest, verifyDongleEffectEcho, TRANSPORTS, transportSpec, assertTransportWriteAllowed, buildTransportReadRequest, planTransportBlockRead, parseTransportReadReply, buildTransportWriteRequest, planTransportBlockWrite, verifyTransportWriteEcho, planChunkAddrs, assertWriteSize, LIGHT_BOX_BLOCKS, parseLightBox, buildLightBoxBytes, describeLightBox, MACRO_TABLE_BYTES, MACRO_EDITOR_MAX_IMAGE, MACRO_FLAG, parseMacroImage, buildMacroImage, compareMacroReadback, textToMacroEvents, describeMacroEvents, DIRECTION_LABELS, directionLabels, SYSTEM_OPTION_FIELDS, REPORT_RATES, parseSystemOptions, buildSystemOptionsBytes, describeSystemOptions, buildProfileSwitchRequest, verifyProfileSwitchReply };
 
 if (typeof module !== 'undefined' && module.exports) module.exports = __exports;
 if (typeof window !== 'undefined') window.AK820Protocol = __exports;

@@ -46,7 +46,7 @@
     "url": "https://github.com/tanvir0816/ak820-v2-pro-configurator.git"
   },
   "scripts": {
-    "check": "node --check src/main.js && node --check src/session-wire.js && node --check src/preload.js && node --check src/protocol.js && node --check renderer/app.js && node --check renderer/layout.js && node --test",
+    "check": "node --check src/main.js && node --check src/session-wire.js && node --check src/preload.js && node --check src/protocol.js && node --check src/designs.js && node --check renderer/app.js && node --check renderer/layout.js && node --test",
     "dist": "electron-builder --win nsis portable",
     "dist:installer": "electron-builder --win nsis",
     "dist:portable": "electron-builder --win portable",
@@ -54,5 +54,5 @@
     "start": "electron .",
     "test": "node --test"
   },
-  "version": "1.2.0"
+  "version": "1.5.0"
 }
