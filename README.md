@@ -14,51 +14,103 @@ dongle, which the official driver cannot configure over — and configure.
 ![AK820 Configurator](docs/screenshot.png)
 -->
 
-## Features (v1.5)
+## Features (v3.0)
 
-- **Key remapping** — visual 81-key layout, base + Fn layers, keyboard /
-  media / consumer / mouse assignments with modifiers, factory-default
-  restore. Writes stay locked until the in-app **slot-map verification
-  wizard** confirms 4 anchor keys on your unit.
-- **Lighting effects** — 20 named effects + per-key mode, colour, rainbow,
-  brightness, speed, direction; live RAM preview frame.
+- **Universal-configurator foundation (new in v2.0)** — keyboards are
+  recognised by USB identity (VID/PID/usage page) against a profile
+  registry (`src/registry.js`); the AK820 V2 Pro is profile #1. The UI
+  shows only features the matched profile declares. An unknown keyboard
+  gets read-only discovery (identity + usage pages + a shareable report)
+  and **no writes** — never guessed commands. See `docs/universal.md`.
+- **Developer mode (new in v2.2)** — off by default for a clean
+  everyday UI (Keys, Lighting, Per-key RGB, Macros, Screen, System,
+  Profiles). Turn it on in the sidebar to reveal the Device & log tab,
+  slot-map wizard/probe, live preview/mirror, calibration still,
+  onboard-profile slots and protocol/diagnostic detail. The choice is
+  remembered; hiding is display-only — the log keeps recording and
+  every write gate/confirm works the same in both modes.
+- **New sidebar UI (v2.0)** — section navigation, connection/profile
+  status always visible, responsive down to small windows.
+- **Key remapping** — click a key on the visual layout and an options
+  picker opens (letters, numbers, punctuation, F-keys, navigation,
+  modifiers, numpad, media, mouse, macros, factory default, with
+  search): pick one, hit **Apply**, done — no dropdown, staging or
+  confirm dialog in normal mode (the write still auto-backs-up,
+  echo-checks and read-back-verifies; Restore original is one click,
+  Factory defaults keeps its confirm). Base + Fn layers. Developer
+  mode keeps the classic dropdown + modifier checkboxes +
+  stage → Apply → confirm flow. The AK820 V2 Pro slot map is **hardware-verified and baked
+  in** (2026-12-24 probe: Esc=0, Caps=48, A=49, Space=83, Bksp=92,
+  Del=106, PgUp=105, PgDn=108 inferred, End=107, \=60, Enter=76,
+  Right Shift=75, arrows=88–91; Home is Fn+Del — there is no Home key),
+  so a fresh install can remap as soon as the keyboard is recognised.
+  Other profiles still stay locked until the in-app **slot-map
+  verification wizard** confirms 4 anchor keys, and the **right-side
+  slot probe** remains for re-checking a unit or mapping a new profile.
+  See `docs/slot-map-hypothesis.md`.
+- **Lighting effects** — current effect auto-loads on connect/tab open
+  (no Read button in normal mode); 20 named effects + per-key mode,
+  colour, second colour, rainbow, brightness, speed, direction.
+  Apply is one click in normal mode. Light bar: Fn+Enter only.
 - **Per-key Design Studio** — design a picture across the keys:
-  drag-to-paint, eraser, eyedropper, preset designs computed from the
-  layout geometry (Bangladesh flag, heart, gradient, rainbow rows,
-  checkerboard, WASD+arrows), save/load your own named designs.
+  drag-to-paint, eraser, eyedropper, built-in preset designs plus your
+  own: paint a design, name it in the paint toolbar, **Save as
+  preset**, and it joins the Preset list under “My presets”
+  (loadable/deletable, kept in the app). Built-in presets are
+  computed from the layout geometry (Bangladesh flag, heart,
+  gradient, rainbow rows, checkerboard, WASD+arrows); selecting one
+  previews it, and **Set preset on keyboard** applies it in one click.
   Designing works offline; Apply is the gated stored-table write +
   automatic switch to per-key mode.
-- **Macros** — read stored macros, create text macros, write via cmd
-  0x25 (912 B vendor cap, page-aligned chunking), bind keys to Macro
-  0–19 in the Keys tab. Profile restore writes macros too.
-- **System settings** — polling rate, key response, Win/Mac mode,
-  knob mode, Win/Alt locks, screen clock format, NKRO (game-mode
-  block 0x11/0x21, unknown/sleep/HE bytes preserved; sleep itself is
+- **Macros** — simple 3 steps: **Record** any keys/combos, **Save to
+  keyboard** (one button writes via cmd 0x25, 912 B vendor cap), then
+  **Bind to a key** (Macro 0–19 in the Keys picker). "Your macros" list
+  is always visible and auto-loads on connect; Delete writes the
+  removal. Text macros are a secondary option. Developer mode keeps
+  the raw Read/Write/Restore buttons. Profile restore writes macros too.
+- **System** — simple: **Appearance** (Dark / Light app theme,
+  remembered), **return rate** (polling 1K–8K Hz) and **key response
+  time**, with one Apply. Win/Mac mode, knob mode, Win/Alt locks,
+  NKRO and wakeup live in Developer mode (game-mode block
+  0x11/0x21; a normal-mode Apply writes only the two visible fields,
+  every other system byte is preserved exactly; sleep itself is
   display-only until its encoding is resolved).
-- **Musical Rhythm** — microphone/demo spectrum streamed as live
-  frames (RAM only, wired), plus a live colour mirror (cmd 0x33).
-- **Light bar calibration wizard** — the front/side light bar is
-  separate from key lighting (Fn+Enter cycles it, incl. off; verified
-  2026-12-23). No credible AA-family app command for the bar exists in
-  community sources (the legacy FF13 family's side-light modes are a
-  different protocol), so the app ships a guided, read-only 7-capture
-  wizard that auto-detects the bar's state byte and gives a
-  plain-language verdict. Rounds 1–2 (2026-12-23) proved the bar
-  state is in no documented read block; the official driver shows a
-  light-bar option but it disconnects the author's keyboard, and its
-  command bytes are undocumented — so v1.4.2 adds a read-only
-  passive-listen check instead of guessing a write. v1.5 found
-  documented light-box (0x1B/0x2B) and side-light (0x1D/0x2D) blocks
-  for this platform: round-4 calibration reads them across Fn+Enter,
-  and an experimental wired-only write control is opt-in only. See
-  `docs/light-bar.md` and `docs/light-bar-deep-search.md`.
-- **Screen** — clock sync; experimental image/GIF upload over FF67
-  (geometry unverified on this model, explicitly gated) with
-  drag-and-drop, animated preview of exactly what will be encoded,
+- **Musical Rhythm** — like the official driver, it listens to the
+  **system audio automatically** when the keyboard is wired (Electron
+  display-media loopback, no microphone needed; Microphone and Demo
+  pattern remain alternatives, and if system audio is unavailable it
+  says so plainly instead of silently switching). Twelve effects —
+  Dance to the Beat, Dual Heart Dance, Dust Glow Spiral, Dormant
+  Volcano, Light Arrow Piercing, Light Cocoon Resonance, Tuning Fork
+  Vibration, Firefly Trail, Curvature Legacy Track, Row Wave Rhythm,
+  Curvature Frequency Steps and Screen light linkage (average screen
+  colour sampled from the capture, audio-colour fallback on mic/demo)
+  — streamed as live frames (RAM only, wired), plus a live colour
+  mirror (cmd 0x33). In silence the keys fade to off (no idle
+  animation; Sensitivity sets the noise-floor threshold) and light
+  up again when audio returns — Demo pattern excepted.
+  **Keep playing when the window is closed** (on by default): closing
+  the window minimises the app to the system tray and the music keeps
+  streaming; reopen or Quit from the tray icon. Fully quitting the
+  app (or turning the PC off) stops it — the keyboard stores no
+  Musical Rhythm state by itself.
+- **Light bar** — separate from key lighting; **Fn+Enter only**.
+  Verified on hardware (2026-12-24): no read block changes when the bar
+  cycles, both documented platform blocks (light-box 0x1B, side-light
+  0x1D) read all-zero, and their writes (0x2B/0x2D) are rejected with
+  no effect on the bar. This firmware does not implement host light-bar
+  control (the official driver's light-bar option disconnects the
+  keyboard too), so v2.0 removed the calibration wizards and the
+  experimental write entirely — no light-bar write can be sent.
+  See `docs/light-bar.md`.
+- **Screen** — clock sync; image/GIF upload over FF67
+  (128×128 verified on hardware 2026-12-24: calibration still and GIF
+  both display; still explicitly gated) with
+  drag-and-drop with a Cancel-selection button, animated preview of exactly what will be encoded,
   frame/delay/black-frame warnings, a built-in calibration still to
   test first, and single stills duplicated to 2 frames (a 1-frame
-  upload rendered black on the author's unit 2026-12-23 despite all
-  packets acking — see `docs/screen-upload.md`).
+  upload rendered black on the test unit 2026-12-23 despite all
+  packets acking; the 2-frame duplication fix is now hardware-confirmed — see `docs/screen-upload.md`).
 - **Profiles & backup** — save/load/export/import full config as JSON;
   automatic backup before every write, one-click restore.
 - **Device status** — battery, charge state, firmware, link (cable/dongle),
@@ -67,7 +119,7 @@ dongle, which the official driver cannot configure over — and configure.
   configure over the dongle; this app does. Over the `0C45:FEFC`
   "HS USB Dongle" FF80 channel, config reads (lighting effect, base/Fn
   keymaps) matched wired and a lighting write (brightness 6→5) echoed
-  MATCH with read-back VERIFIED on the author's unit (2026-12-19).
+  MATCH with read-back VERIFIED on the test unit (2026-12-19).
   Lighting, key remapping, per-key RGB and clock sync all work over
   the dongle with the same safety gates as wired, chunked at 24 data
   bytes (32-byte payload) vs 56 wired. Screen image/GIF stays
@@ -77,11 +129,14 @@ dongle, which the official driver cannot configure over — and configure.
 ## Safety model
 
 1. **Allowlist only.** Only documented AA/55 commands can be built
-   (reads 10/11/12/13/14/15/16/1C/33; writes 22/23/24/26/32/34, screen 50
-   experimental). Firmware flashing, factory reset and bootloader commands
-   do not exist in this app — unit-tested.
-2. **Every write is gated:** automatic backup → fresh read → confirmation
-   showing before/after → whole-table write (flash pages demand it) →
+   (reads 10/11/12/13/14/15/16/1C/1F/33; writes 21/22/23/24/25/26/32/34,
+   screen 50 experimental). Light-box/side-light writes 2B/2D were
+   removed in v2.0 after hardware proved the firmware rejects them.
+   Firmware flashing, factory reset and bootloader commands do not
+   exist in this app — unit-tested.
+2. **Every write is gated:** automatic backup → fresh read → whole-table write
+   (confirmation with before/after in Developer mode and for
+   destructive actions) (flash pages demand it) →
    per-chunk echo check → read-back verification → Restore original.
 3. **Fail closed.** Any mismatch/timeout closes the write gate.
 4. **Protected slots.** Knob, Fn and tail keymap slots are never
@@ -89,19 +144,27 @@ dongle, which the official driver cannot configure over — and configure.
 5. **Honest limits.** Clock sync has no read-back (echo only) and says so;
    screen upload is experimental-gated; remap is wizard-gated.
 
-Hardware-verified so far (2026-12-19): wired (`0C45:80B1`) full read
-dump and lighting write brightness 6→5 echo MATCH + read-back VERIFIED
-+ restore; dongle (`0C45:FEFC`, FF80) config reads matching wired
-(effect mode 11 / brightness 6, keymaps 98/128) and lighting write
-6→5 echo MATCH + read-back VERIFIED. Other writes (remap, per-key,
-clock) are documented for the Sonix AA/55 family (Keymotion/OpenKey)
-and implemented behind the same gates on both transports, pending
-per-feature hardware tests. See `docs/hardware-verification.md`.
+Hardware-verified on the test unit: wired (`0C45:80B1`) full read dump
+and lighting write echo MATCH + read-back VERIFIED + restore
+(2026-12-19); dongle (`0C45:FEFC`, FF80) config reads matching wired
+and lighting write VERIFIED (2026-12-19); per-key Design Studio Apply
+including repeat Apply without reconnecting, screen calibration still
++ GIF display at 128×128, macro text write read-back VERIFIED +
+restore, system-settings read (polling 8000 Hz), and Musical Rhythm
+demo live frames (all 2026-12-24). Light-bar host control is verified
+**not** implemented by this firmware (Fn+Enter only), and the screen
+clock format byte is likewise ignored: both values still displayed
+24-hour style (00:45) after clock sync, so the 12/24-hour option was
+removed in v2.0.1 (clock sync itself still works). Slot map fully
+verified 2026-12-24 (wizard anchors + right-side probe arrivals; PgDn
+slot inferred) and baked into v2.1.0. Dongle remap, lighting and per-key design were also verified
+2026-12-24. Still pending: recorded-macro playback check. See
+`docs/hardware-verification.md`.
 
 ## Install
 
 ### From Releases (Windows)
-Download the installer (`AK820-Configurator-1.5.0-x64.exe`) or the portable
+Download the installer (`AK820-Configurator-3.0.0-x64.exe`) or the portable
 exe from the GitHub Releases page, run it, plug in the keyboard via USB-C
 (or the 2.4GHz dongle), close the official web driver, and click
 **Connect keyboard**.
@@ -123,15 +186,15 @@ npm run dist
 1. Connect via USB-C or the 2.4GHz dongle; wait ~5s after plugging in /
 waking before writing. (Screen image/GIF needs USB-C.)
 2. Profiles tab: save a profile of your current config.
-3. Lighting: Read current → adjust → Apply → expect VERIFIED.
-4. Keys: run the slot-map wizard (4 anchors) to unlock remapping.
+3. Lighting: current effect loads automatically → adjust → Apply.
+4. Keys: click a key, pick its new assignment in the picker, Apply. (Other/unverified keyboards: turn on Developer mode and run the slot-map wizard first.)
 5. Per-key RGB: load a preset or paint a design (works offline) → connect → Apply.
-6. Lighting → Light bar: run the read-only calibration once and send the copied result.
+6. Light bar: Fn+Enter on the keyboard (host control is not implemented by this firmware).
 
 ## Supported hardware
 | Device | USB ID | Status |
 | --- | --- | --- |
-| Ajazz AK820 V2 Pro (USB wired) | `0C45:80B1` | ✅ Verified (reads + lighting write) |
+| Ajazz AK820 V2 Pro (USB wired) | `0C45:80B1` | ✅ Verified (lighting, per-key, screen/GIF, macros, system, Musical Rhythm) |
 | 2.4GHz dongle "HS USB Dongle" | `0C45:FEFC` | ✅ Full config proven (reads + lighting write); screen upload wired-only |
 | Bluetooth | — | ❌ Config interface not exposed |
 | AK820 Pro / MAX (older) | `0C45:8009` etc. | ❌ Different protocol family |
@@ -142,12 +205,13 @@ screen; dongle `FF80` 32-byte AA forwarding (24-byte data chunks), no
 
 ## Tests
 ```powershell
-npm run check   # syntax + 63 unit tests incl. write-safety guards
+npm run check   # syntax + unit tests incl. write-safety guards
 ```
 
 ## Project layout
 - `src/protocol.js` — AA/55 framing, parsers, assignments, profiles, guards
-- `src/designs.js` — per-key presets, saved-design format, calibration byte diffs
+- `src/designs.js` — per-key presets and saved-design format
+- `src/registry.js` — device registry + per-model profiles (universal foundation)
 - `src/main.js` / `src/preload.js` — Electron window, WebHID, clipboard
 - `renderer/` — UI (keys, lighting, per-key, screen, profiles, device)
 - `test/` — unit tests

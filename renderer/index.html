@@ -6,81 +6,103 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header>
+<div class="shell">
+<aside class="sidebar">
   <div class="brand">
-    <div class="logo" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span></div>
+    <img class="logo-img" src="../build/icon.png" alt="" aria-hidden="true">
     <div>
       <h1>AK820 Configurator</h1>
-      <p class="sub">Offline configurator for the Ajazz AK820 V2 Pro · unofficial, not affiliated with Ajazz</p>
+      <p class="sub">Offline keyboard configurator · v3.0.0<br>Unofficial, not affiliated with Ajazz</p>
     </div>
   </div>
   <div class="connbox">
-    <div id="connStatus" class="conn disconnected">● Not connected</div>
-    <div id="deviceMeta" class="meta">Plug in USB-C (or 2.4GHz dongle) and connect. Close the official web driver first.</div>
-    <div class="row">
+    <div id="connStatus" class="conn disconnected"><span class="conn-dot" aria-hidden="true"></span><span class="conn-text"><span id="connTitle" class="conn-title">Not connected</span><span id="connSub" class="conn-sub">Plug in USB-C or the 2.4GHz dongle</span></span></div>
+    <div id="profileBadge" class="profile-badge">No keyboard recognised yet</div>
+    <div id="deviceMeta" class="meta dev-only">Plug in USB-C (or 2.4GHz dongle) and connect. Close the official web driver first.</div>
+    <div class="conn-actions">
       <button id="connectBtn" class="primary">Connect keyboard</button>
       <button id="disconnectBtn" disabled>Disconnect</button>
-      <button id="refreshInfo" disabled>Refresh status</button>
+      <button id="refreshInfo" disabled>Refresh</button>
     </div>
   </div>
-</header>
-
+  <nav id="tabs" aria-label="Sections">
+    <button data-tab="keys" data-feature="keys" class="tab active"><span class="tab-ico">⌨</span>Keys</button>
+    <button data-tab="lighting" data-feature="lighting" class="tab"><span class="tab-ico">✦</span>Lighting</button>
+    <button data-tab="perkey" data-feature="perKey" class="tab"><span class="tab-ico">▦</span>Per-key RGB</button>
+    <button data-tab="macros" data-feature="macros" class="tab"><span class="tab-ico">▶</span>Macros</button>
+    <button data-tab="screen" data-feature="screen" class="tab"><span class="tab-ico">▣</span>Screen</button>
+    <button data-tab="system" data-feature="system" class="tab"><span class="tab-ico">⚙</span>System</button>
+    <button data-tab="profiles" data-feature="profiles" class="tab"><span class="tab-ico">⧉</span>Profiles &amp; backup</button>
+    <button data-tab="device" class="tab dev-only"><span class="tab-ico">◎</span>Device &amp; log</button>
+    <button data-tab="about" class="tab"><span class="tab-ico">ⓘ</span>About</button>
+  </nav>
+  <div class="dev-toggle">
+    <label><input type="checkbox" id="developerMode"> Developer mode</label>
+    <p class="hint">Advanced diagnostics and protocol details.</p>
+  </div>
+  <p class="side-note dev-only">Every write is backed up, confirmed, echo-checked and read back. Mismatch closes the write gate — no blind retries, no reconnect workarounds.</p>
+</aside>
+<div class="content">
 <div id="gateBanner" class="banner hidden"></div>
-
-<nav id="tabs">
-  <button data-tab="keys" class="tab active">Keys</button>
-  <button data-tab="lighting" class="tab">Lighting</button>
-  <button data-tab="perkey" class="tab">Per-key RGB</button>
-  <button data-tab="macros" class="tab">Macros</button>
-  <button data-tab="screen" class="tab">Screen</button>
-  <button data-tab="system" class="tab">System</button>
-  <button data-tab="profiles" class="tab">Profiles &amp; backup</button>
-  <button data-tab="device" class="tab">Device &amp; log</button>
-  <button data-tab="about" class="tab">About</button>
-</nav>
+<div id="probeGlobalBanner" class="banner hidden"></div>
 
 <main>
 <section id="tab-keys" class="panel">
-  <div class="row spread">
+  <div class="row spread panel-head">
     <h2>Key remapping</h2>
-    <div class="row">
+    <div class="row toolbar">
       <label>Layer
         <select id="layerSel"><option value="base">Base</option><option value="fn">Fn</option></select>
       </label>
-      <button id="loadKeymap" disabled>Load from keyboard</button>
-      <button id="applyKeymap" class="primary" disabled>Apply remap…</button>
+      <button id="loadKeymap" class="dev-only" disabled>Load from keyboard</button>
+      <button id="applyKeymap" class="primary dev-only" disabled>Apply remap…</button>
       <button id="restoreKeymap" disabled>Restore original</button>
       <button id="defaultKeymap" disabled>Factory defaults…</button>
     </div>
   </div>
   <div id="slotGate" class="notice"></div>
   <div id="keyboard" class="keyboard"></div>
+  <div id="assignPicker" class="card normal-only hidden" role="dialog" aria-label="Choose what this key does">
+    <div class="row spread">
+      <h3 id="pickerTitle">Choose what this key does</h3>
+      <button id="pickerCancel">Cancel</button>
+    </div>
+    <p id="pickerCurrent" class="hint"></p>
+    <div class="row picker-bar">
+      <span id="pickerChoice" class="hint"></span>
+      <label class="inline-label picker-search">Search <input id="pickerSearch" type="search" placeholder="e.g. volume, F5, macro…"></label>
+      <button id="pickerApply" class="primary picker-apply" disabled>Apply</button>
+    </div>
+    <div id="pickerGroups"></div>
+  </div>
   <div class="grid2">
     <div class="card">
       <h3>Selected key</h3>
       <p id="selectedKey">Click a key above.</p>
-      <label>Assign
+      <label class="dev-only">Assign
         <select id="assignSel"></select>
       </label>
-      <div class="row mods">
+      <div class="row mods dev-only">
         <label><input type="checkbox" class="mod" value="ctrl"> Ctrl</label>
         <label><input type="checkbox" class="mod" value="shift"> Shift</label>
         <label><input type="checkbox" class="mod" value="alt"> Alt</label>
         <label><input type="checkbox" class="mod" value="gui"> Win</label>
       </div>
-      <div class="row">
+      <div class="row dev-only">
         <button id="stageAssign" disabled>Stage assignment</button>
         <button id="stageDefault" disabled>Stage factory default</button>
       </div>
-      <p class="hint">Staged changes are highlighted. Nothing is written until you Apply and confirm the before/after diff. Knob, Fn and tail slots are protected and can never be reassigned.</p>
-      <div id="stagedList" class="mono"></div>
+      <p class="hint normal-only">Click a key above, pick what it should do from the options, then Apply. Knob and Fn can't be changed. “Factory default” resets a key.</p>
+      <p class="hint dev-only">Staged changes are highlighted. Nothing is written until you Apply and confirm the before/after diff. Knob, Fn and tail slots are protected and can never be reassigned.</p>
+      <p id="remapStatus" class="mono" role="status"></p>
+      <div id="stagedList" class="mono dev-only"></div>
     </div>
-    <div class="card">
+    <div class="card dev-only">
       <h3>Slot-map verification wizard</h3>
-      <p class="hint">The slot→key layout is a hypothesis until verified on your unit. Remap writes stay locked until you verify at least 4 anchor keys. Two ways:</p>
+      <p class="hint" id="wizardHint">The slot→key layout is a hypothesis until verified on your unit. Remap writes stay locked until you verify at least 4 anchor keys. Two ways:</p>
       <ol class="hint">
         <li><strong>Official-driver diff (safest):</strong> capture a baseline here, change ONE key in the official web driver, come back, capture again — the changed slot is identified. Repeat for 4 anchors, then restore in the official driver.</li>
-        <li><strong>In-app test:</strong> we write F13 to the predicted slot for one key (gated + verified + auto-restore), you press that physical key in the test box and confirm F13 arrives.</li>
+        <li><strong>In-app test:</strong> we write F13 to the slot for one key (gated + verified + auto-restore), you press that physical key in the test box and confirm F13 arrives.</li>
       </ol>
       <label>Anchor key <select id="anchorSel"></select></label>
       <div class="row">
@@ -91,13 +113,25 @@
       <label>Key test box <input id="keyTest" placeholder="Click here, press the anchor key"></label>
       <div id="wizardStatus" class="mono"></div>
       <button id="wizardReset">Reset verification</button>
+      <h4>Right-side slot probe</h4>
+      <p class="hint">On the AK820 V2 Pro the right-side slots are now hardware-verified and baked in (Enter = slot 76, \ = 60, Bksp = 92, Del = 106, PgUp = 105, PgDn = 108 inferred, End = 107, arrows = 88–91; Home is Fn+Del, there is no Home key). This probe remains for re-checking a unit or mapping a new profile: it reads the base keymap, lists every slot storing a right-side/numpad usage, and (only after you confirm the exact list) temporarily writes a distinct F13–F24 to each candidate slot through the same gated, backed-up, read-back-verified path as remapping. You then press each right-side physical key in the test box above: whichever F-key arrives names that key's true slot. A key that still arrives normally means its slot was not in the candidate set. Restore puts the exact original keymap back. Protected slots (knob 13–15, Fn, tail 126–127) are never written.</p>
+      <div id="probeBanner" class="notice hidden"></div>
+      <div class="row">
+        <button id="probeScan" disabled>1. Scan candidate slots</button>
+        <button id="probeWrite" disabled>2. Write probe F-keys…</button>
+        <button id="probeRestore" disabled>Restore original keymap</button>
+        <button id="probeCopy" disabled>Copy probe result</button>
+      </div>
+      <div id="probeStatus" class="mono">No probe scan yet.</div>
+      <div id="probeResults" class="mono"></div>
     </div>
   </div>
 </section>
 
 <section id="tab-lighting" class="panel hidden">
   <h2>Lighting effects</h2>
-  <p class="hint">Wait ~5 seconds after plugging in before applying (the power-on animation drops writes). Every apply re-reads fresh, shows before/after, verifies echo + read-back. Works over USB-C and the 2.4GHz dongle (proven on the author's unit).</p>
+  <p class="hint normal-only">Current effect loads automatically. Choose an effect, then Apply.</p>
+  <p class="hint dev-only">Wait ~5 seconds after plugging in before applying (the power-on animation drops writes). Every apply re-reads fresh, shows before/after, verifies echo + read-back. Works over USB-C and the 2.4GHz dongle (proven on the test unit).</p>
   <div class="grid2">
     <div class="card">
       <label>Effect <select id="effect"></select></label>
@@ -108,164 +142,186 @@
       <label>Speed <input type="range" id="speed" min="0" max="5" step="1" value="3"> <span id="speedVal">3</span></label>
       <label>Direction <select id="direction"><option value="0">0</option><option value="1">1</option><option value="2">2</option><option value="3">3</option></select></label>
       <div class="row">
-        <button id="readEffect" disabled>Read current</button>
-        <button id="applyLighting" class="primary" disabled>Apply lighting…</button>
+        <button id="readEffect" class="dev-only" disabled>Read current</button>
+        <button id="applyLighting" class="primary" disabled>Apply lighting</button>
         <button id="restoreLighting" disabled>Restore original</button>
       </div>
-      <p id="directionHint" class="hint"></p>
-      <p id="lightingStatus" class="mono">Not connected.</p>
+      <p id="directionHint" class="hint dev-only"></p>
+      <p id="lightingStatus" class="mono" role="status">Connect the keyboard — current effect loads automatically.</p>
     </div>
     <div class="card">
-      <h3>Live preview (RAM only)</h3>
-      <p class="hint">Sends one live frame (cmd 32) in the chosen colour. Stores nothing; the keyboard returns to its saved effect after ~5 seconds. Wired-only for now.</p>
-      <label>Preview colour <input type="color" id="liveColor" value="#7c4dff"></label>
-      <button id="livePreview" disabled>Send live preview</button>
-      <p id="liveStatus" class="mono"></p>
-      <h3>Musical Rhythm (live, RAM only)</h3>
-      <p class="hint">Like the official tab: the PC analyses audio and streams live frames (cmd 32, ~15 fps); the keyboard stores nothing and returns to its saved effect ~5s after you stop. Wired-only. Microphone source listens to the room/speakers — nothing is recorded or sent anywhere. Demo pattern needs no audio.</p>
-      <label>Source <select id="musicSource"><option value="demo">Demo pattern (no audio)</option><option value="mic">Microphone</option></select></label>
+      <h3 class="dev-only">Live preview (RAM only)</h3>
+      <p class="hint dev-only">Sends one live frame (cmd 32) in the chosen colour. Stores nothing; the keyboard returns to its saved effect after ~5 seconds. Wired-only for now.</p>
+      <label class="dev-only">Preview colour <input type="color" id="liveColor" value="#7c4dff"></label>
+      <button id="livePreview" class="dev-only" disabled>Send live preview</button>
+      <p id="liveStatus" class="mono dev-only"></p>
+      <h3>Musical Rhythm</h3>
+      <p class="hint">Play music on this PC and the keys dance to it. System audio is automatic (wired, no microphone needed). No audio, lights off.</p>
+      <p class="hint dev-only">The PC analyses audio and streams live frames (cmd 32, ~15 fps); the keyboard stores nothing and returns to its saved effect ~5s after you stop. System audio is Electron display-media loopback; its video track also feeds Screen light linkage colour sampling.</p>
+      <label>Effect <select id="musicEffect">
+        <option value="dance-to-the-beat">Dance to the Beat</option>
+        <option value="dual-heart-dance">Dual Heart Dance</option>
+        <option value="dust-glow-spiral">Dust Glow Spiral</option>
+        <option value="dormant-volcano">Dormant Volcano</option>
+        <option value="light-arrow-piercing">Light Arrow Piercing</option>
+        <option value="light-cocoon-resonance">Light Cocoon Resonance</option>
+        <option value="tuning-fork-vibration">Tuning Fork Vibration</option>
+        <option value="firefly-trail">Firefly Trail</option>
+        <option value="curvature-legacy-track">Curvature Legacy Track</option>
+        <option value="row-wave-rhythm">Row Wave Rhythm</option>
+        <option value="curvature-frequency-steps">Curvature Frequency Steps</option>
+        <option value="screen-light-linkage">Screen light linkage</option>
+      </select></label>
+      <label>Source <select id="musicSource"><option value="system" selected>System audio (automatic)</option><option value="mic">Microphone</option><option value="demo">Demo pattern (no audio)</option></select></label>
+      <label><input type="checkbox" id="musicTray" checked> Keep playing when the window is closed (minimise to tray)</label>
+      <p class="hint">Closing the window hides the app to the tray and music keeps playing. Quit from the tray to stop.</p>
       <label>Sensitivity <input type="range" id="musicGain" min="1" max="10" step="1" value="5"> <span id="musicGainVal">5</span></label>
       <div class="row"><button id="musicStart" disabled>Start Musical Rhythm</button>
       <button id="musicStop" disabled>Stop</button></div>
       <p id="musicStatus" class="mono"></p>
-      <h3>Live colour mirror (read-only)</h3>
-      <p class="hint">Reads cmd 0x33 — the colours the LEDs show right now, effects included.</p>
-      <button id="mirrorRead" disabled>Read live colours</button>
-      <div id="mirrorBoard" class="mirror"></div>
-      <p id="mirrorStatus" class="mono"></p>
+      <h3 class="dev-only">Live colour mirror (read-only)</h3>
+      <p class="hint dev-only">Reads cmd 0x33 — the colours the LEDs show right now, effects included.</p>
+      <button id="mirrorRead" class="dev-only" disabled>Read live colours</button>
+      <div id="mirrorBoard" class="mirror dev-only"></div>
+      <p id="mirrorStatus" class="mono dev-only"></p>
     </div>
   </div>
-  <div class="card" style="margin-top:18px">
-    <h3>Light bar (front/side ambient strip)</h3>
-    <p class="hint">The light bar is <strong>separate</strong> from the key lighting (verified on the author's unit, 2026-12-23): <strong>Fn + Enter</strong> on the keyboard cycles only the bar's effect, including a fully-off mode, while Fn + ← / Fn + − / Fn + ↓ change only the keys. Honest status: calibration rounds 1–2 (2026-12-23) proved the bar's state is <strong>not</strong> in any documented read block. The <strong>official driver does show a light-bar option, but using it disconnects the author's keyboard</strong> (2026-12-23) — so a vendor command likely exists, but its bytes are not documented in any community source we can verify, and this app will not guess a write that may disconnect/crash the keyboard. Update v1.5: a vendor-bundle protocol reference documents <strong>light-box (read 0x1B / write 0x2B)</strong> and <strong>side-light (0x1D / 0x2D)</strong> 24-byte blocks for this platform — rounds 1–3 never read those. <strong>Round 4 below</strong> captures them across Fn + Enter (read-only): if a mode byte cycles with the bar, that identifies the block and the mode values with zero writes. An experimental write control is included but <strong>off by default</strong> — only use it after round 4 identifies your block, because the official control disconnects this keyboard. Please do not repeatedly retry the official control just to test it.</p>
-    <ol class="hint">
-      <li>Connect the keyboard (USB-C or dongle both work), then click <strong>1. Capture baseline</strong>.</li>
-      <li>Press <strong>Fn + Enter once</strong> on the keyboard and <strong>confirm the light bar visibly changes</strong> — only the bar should change. If it does not change, stop and tell Thor instead of capturing.</li>
-      <li>Click <strong>2. Capture &amp; diff</strong> (reads all 12 documented blocks incl. light-box/side-light — a few seconds, longer over the dongle). The exact bytes that changed are shown below; a block that fails to read is marked missing and skipped.</li>
-      <li>Repeat steps 2–3 a few times (each capture becomes the next baseline) to map every bar mode, then <strong>Copy calibration result</strong> and paste it to Thor.</li>
-    </ol>
-    <div class="wizard">
-      <div class="wizard-head"><span id="lightBarStep" class="pill">Step 1 of 2 · capture baseline</span>
-      <span id="lightBarCount" class="hint">0 / 7 captures</span></div>
-      <div class="progress-track"><div id="lightBarProgress" class="progress-fill" style="width:0%"></div></div>
-      <p id="lightBarPrompt" class="wizard-prompt">Connect the keyboard, then capture the baseline. After that the wizard walks you through each Fn + Enter press.</p>
-      <div class="row">
-        <button id="lightBarBaseline" class="primary" disabled>1. Capture baseline</button>
-        <button id="lightBarDiff" class="primary" disabled>2. I pressed Fn + Enter — capture</button>
-        <button id="lightBarCopy" disabled>Copy result for Thor</button>
-        <button id="lightBarClear" class="danger-ghost">Clear captures</button>
-      </div>
-      <p id="lightBarVerdict" class="verdict hidden"></p>
-    </div>
-    <p class="hint">Read-only: this reads every documented block — device-info (0x10), system-options (0x11), lighting-effect (0x13), base-keymap (0x12), fn-keymap (0x16), factory-fn-keymap (0x1C), per-key-colors (0x14), live-colors (0x33), macros (0x15), light-box (0x1B), side-light (0x1D), factory-base-keymap (0x1F). Nothing is written to the keyboard. Seven captures walk the full mode cycle including off.</p>
-    <details><summary>Calibration detail</summary><pre id="lightBarStatus">No calibration captures yet.</pre></details>
-    <h4>Round 3 · passive listen (read-only)</h4>
-    <p class="hint">Click <strong>Start listening</strong>, then press <strong>Fn + Enter once</strong> (confirm the bar visibly changes). For 6 seconds the app records every input report the keyboard sends on its own — nothing is sent to the keyboard. Repeat a few times through the mode cycle, then <strong>Copy listen result</strong> and paste it to Thor. If no reports arrive, the firmware never tells the host about bar changes.</p>
-    <div class="row">
-      <button id="lightBarListenStart" class="primary" disabled>Start listening (6s)</button>
-      <button id="lightBarListenCopy" disabled>Copy listen result for Thor</button>
-      <button id="lightBarListenClear" class="danger-ghost">Clear listen captures</button>
-      <span id="lightBarListenCount" class="hint">0 listen step(s)</span>
-    </div>
-    <details open><summary>Listen detail</summary><pre id="lightBarListenStatus">No listen captures yet.</pre></details>
-    <h4>Experimental light-box / side-light control <span class="tag">experimental · wired-only · off by default</span></h4>
-    <p class="hint">Documented platform layout (24 B: mode, RGB, colorMode, brightness, speed; unknown bytes preserved from a fresh read), but <strong>mode values are undocumented</strong> and the official light-box control <strong>disconnects the author's keyboard</strong>. Run round 4 first. If you try this: one change at a time, expect a possible disconnect/reconnect, Restore is available after a verified write. Tentative side-light mode list from a sibling board: 1 Streamer, 2 Static, 3 Breathing, 4 Spectrum, 5 Off, 6 Dynamic, 7 Chain Reaction — unverified here.</p>
-    <div class="row">
-      <button id="lightBoxRead" disabled>Read light-box + side-light</button>
-      <label>Block <select id="lightBoxBlock"><option value="light-box">Light box (0x1B/0x2B)</option><option value="side-light">Side light (0x1D/0x2D)</option></select></label>
-    </div>
-    <p id="lightBoxStatus" class="mono">Not read yet. Round 4 calibration above reads both blocks too.</p>
-    <label>Mode (0–15, undocumented) <input type="number" id="lightBoxMode" min="0" max="15" step="1" value="0"></label>
-    <label>Colour <input type="color" id="lightBoxColor" value="#ffffff"></label>
-    <label><input type="checkbox" id="lightBoxRainbow"> Rainbow / colorMode 1</label>
-    <label>Brightness (0–6, unverified) <input type="range" id="lightBoxBrightness" min="0" max="6" step="1" value="3"> <span id="lightBoxBrightnessVal">3</span></label>
-    <label>Speed (0–5, unverified) <input type="range" id="lightBoxSpeed" min="0" max="5" step="1" value="3"> <span id="lightBoxSpeedVal">3</span></label>
-    <label><input type="checkbox" id="lightBoxAck"> I understand this is experimental, may disconnect the keyboard, and mode values are undocumented</label>
-    <div class="row">
-      <button id="lightBoxApply" class="primary" disabled>Apply experimental…</button>
-      <button id="lightBoxRestore" disabled>Restore original</button>
-    </div>
+  <div class="card lightbar-note">
+    <h3>Light bar (front/side ambient strip) <span class="tag">Fn + Enter only</span></h3>
+    <p class="hint">The light bar is <strong>separate</strong> from the key lighting. Press <strong>Fn + Enter</strong> on the keyboard to cycle its effects, including fully off. Fn + ← / Fn + − / Fn + ↓ change only the keys.</p>
+    <p class="hint dev-only">This firmware does not implement host control of the bar — verified on hardware (2026-12-24): no read block changes when the bar cycles, and the documented platform light-box/side-light writes are rejected with no effect. The official driver's light-bar option disconnects this keyboard too. So there is deliberately <strong>no light-bar control in this app</strong> and no light-bar write can be sent; Fn + Enter is the control. Details: <span class="mono">docs/light-bar.md</span>.</p>
   </div>
 </section>
 
 <section id="tab-perkey" class="panel hidden">
-  <div class="row spread">
+  <div class="row spread panel-head">
     <h2>Per-key RGB painting</h2>
-    <div class="row">
+    <div class="row toolbar">
       <button id="loadPerKey" disabled>Load from keyboard</button>
-      <button id="applyPerKey" class="primary" disabled>Apply per-key colours…</button>
+      <button id="applyPerKey" class="primary" disabled>Apply per-key colours</button>
       <button id="restorePerKey" disabled>Restore original</button>
     </div>
   </div>
-  <p class="hint">Design a picture across the keys: pick a preset or paint your own (click, or drag across keys), tweak individual keys, then Apply. Painting works with no keyboard connected — design first, connect later. Apply writes the whole 512-byte table (cmd 24) through the usual gates (backup → confirm → echo → read-back), then switches the effect to per-key mode. Keys you leave unpainted are written black/off, so Load from keyboard first if you want to edit what's already stored. Slot positions use the same layout map as remapping — verify anchors in the Keys tab if colours land on the wrong keys.</p>
-  <div class="row">
-    <label>Paint colour <input type="color" id="paintColor" value="#00c8ff"></label>
+  <p class="hint normal-only">Pick a preset or paint your own design (click or drag across keys), then Apply. Unpainted keys turn off.</p>
+  <p class="hint dev-only">Design a picture across the keys: pick a preset or paint your own (click, or drag across keys), tweak individual keys, then Apply. Painting works with no keyboard connected — design first, connect later. Apply writes the whole 512-byte table (cmd 24) through the usual gates (backup → confirm → echo → read-back), then switches the effect to per-key mode. Keys you leave unpainted are written black/off, so Load from keyboard first if you want to edit what's already stored. Slot positions use the same hardware-verified layout map as remapping, so painted keys are the physical keys that light up.</p>
+  <div class="card controls-card">
+  <div class="row toolrow">
+    <label class="inline-label">Paint colour <input type="color" id="paintColor" value="#00c8ff"></label>
     <button id="toolPaint" class="tool active">🖌 Paint</button>
     <button id="toolErase" class="tool">⌫ Eraser (off)</button>
     <button id="toolPick" class="tool">💧 Eyedropper</button>
     <button id="fillAll">Fill all</button>
     <button id="clearAll">Clear all (black)</button>
-    <button id="rainbowFill">Rainbow fill</button>
+    <input id="designName" placeholder="Preset name (e.g. My flag)" aria-label="Preset name">
+    <button id="saveDesign" class="primary">Save as preset</button>
   </div>
-  <div class="row">
-    <label>Preset design <select id="presetSel"></select></label>
-    <button id="applyPreset">Load preset onto keys</button>
-    <span class="hint">Presets only fill the canvas — nothing is sent to the keyboard until you Apply.</span>
+  <div class="row toolrow preset-row">
+    <label class="inline-label">Preset <select id="presetSel"></select></label>
+    <button id="applyPreset" class="primary">Set preset on keyboard</button>
+    <button id="deletePreset" class="danger-ghost" disabled>Delete my preset</button>
+    <span class="hint">Selecting a preset previews it on the keys below. Set preset on keyboard applies it in one click.</span>
+  </div>
   </div>
   <div id="perKeyBoard" class="keyboard paintboard"></div>
-  <div class="row">
-    <input id="designName" placeholder="Design name (e.g. My flag)">
-    <button id="saveDesign">Save design</button>
+  <div class="card controls-card">
+    <h3>My presets</h3>
+    <p class="hint">Load a saved preset onto the canvas, tweak it if you like, then Apply per-key colours at the top.</p>
+    <div id="designList"></div>
   </div>
-  <div id="designList"></div>
-  <p id="perKeyStatus" class="mono">Canvas is empty. Load a preset, paint, or Load from keyboard.</p>
+  <p id="perKeyStatus" class="mono" role="status">Pick a preset or paint your design.</p>
 </section>
 
 <section id="tab-macros" class="panel hidden">
   <h2>Macros</h2>
-  <p class="hint">Macros are stored on the keyboard (cmd 0x15 read / 0x25 write, documented AA layout) and played by binding a key to <em>Macro N</em> in the Keys tab (remap stays wizard-gated). This editor builds text macros and preserves macros it reads; image is capped at 912 bytes (vendor-tool cap, one flash page) with the usual backup → confirm → echo → read-back gates. Macro names are kept in this app only. First write on this unit is unverified — test with a harmless text macro and check read-back VERIFIED.</p>
-  <div class="row">
+  <p class="hint normal-only">A macro plays a recorded sequence of keys when you press one key. Follow the 3 steps.</p>
+  <p class="hint dev-only">Macros are stored on the keyboard (cmd 0x15 read / 0x25 write, documented AA layout) and played by binding a key to <em>Macro N</em> in the Keys tab. Image capped at 912 bytes with backup → confirm → echo → read-back gates. Macro names are kept in this app only.</p>
+  <div class="row toolbar dev-only">
     <button id="macroRead" disabled>Read macros from keyboard</button>
     <button id="macroApply" class="primary" disabled>Write macros to keyboard…</button>
     <button id="macroRestore" disabled>Restore original</button>
   </div>
-  <p id="macroStatus" class="mono">Not read yet.</p>
-  <div id="macroList"></div>
-  <div class="card">
-    <h3>New text macro</h3>
-    <label>Slot (0–19) <input type="number" id="macroSlot" min="0" max="19" step="1" value="0"></label>
-    <label>Name (app only) <input id="macroName" placeholder="e.g. Email signature"></label>
+  <p id="macroStatus" class="mono">Connect the keyboard — your macros load automatically.</p>
+  <div class="card macro-step">
+    <h3>Your macros</h3>
+    <div id="macroList"></div>
+  </div>
+  <div class="card macro-step">
+    <h3>Step 1 — Record</h3>
+    <p class="hint">Click Record, press any keys or combos (Ctrl+C, F5, arrows…), then Stop.</p>
+    <div class="row toolbar macro-record-row">
+      <button id="macroRecord" class="primary macro-big">● Record</button>
+      <button id="macroRecordStop" class="macro-big" disabled>■ Stop</button>
+      <button id="macroRecordClear" disabled>Clear</button>
+      <label class="inline-label"><input type="checkbox" id="macroRecordDelays" checked> Record delays</label>
+    </div>
+    <p id="macroRecordStatus" class="mono">Not recording.</p>
+    <div id="macroRecordList" class="macro-chips"></div>
+  </div>
+  <div class="card macro-step">
+    <h3>Step 2 — Save to keyboard</h3>
+    <label>Macro slot (0–19) <input type="number" id="macroRecordSlot" min="0" max="19" step="1" value="0"></label>
+    <label>Name (optional) <input id="macroRecordName" placeholder="e.g. Copy-paste"></label>
+    <button id="macroRecordSave" class="primary macro-big" disabled>Save to keyboard</button>
+  </div>
+  <div class="card macro-step">
+    <h3>Step 3 — Bind to a key</h3>
+    <p class="hint">Go to Keys, click the key you want, choose <strong>Macro <span id="macroBindSlot">0</span></strong> from the Macros options, then Apply. Pressing that key plays the macro.</p>
+    <button id="macroBind" class="primary">Bind to a key →</button>
+  </div>
+  <details class="card macro-step">
+    <summary>Or type text instead</summary>
+    <label>Macro slot (0–19) <input type="number" id="macroSlot" min="0" max="19" step="1" value="0"></label>
+    <label>Name (optional) <input id="macroName" placeholder="e.g. Email signature"></label>
     <label>Text to type <input id="macroText" placeholder="Hello!"></label>
     <label>Delay between keys (ms) <input type="number" id="macroDelay" min="5" max="1000" step="5" value="30"></label>
-    <button id="macroAdd">Add / replace in list</button>
-    <p class="hint">US-layout characters only. Nothing is written until you click Write and confirm.</p>
-  </div>
+    <button id="macroAdd" class="primary">Save to keyboard</button>
+    <p class="hint">US-layout characters only.</p>
+  </details>
 </section>
 
 <section id="tab-system" class="panel hidden">
-  <h2>System settings</h2>
-  <p class="hint">Game-mode block (read 0x11 / write 0x21, 56 B, bundle-documented layout; author's unit reads polling 8000 Hz, keyDelay 2, Windows). Writes send the whole block built from a fresh read, changing only the fields below — unknown, Hall-effect and sleep bytes are preserved exactly. <strong>Sleep is display-only</strong>: its encoding is unresolved (minutes vs preset index), so this app will not write it. Polling-rate changes re-enumerate USB — expect a disconnect/reconnect. One field at a time for first tests.</p>
-  <button id="systemRead" disabled>Read system settings</button>
-  <p id="systemStatus" class="mono">Not read yet.</p>
+  <h2>System</h2>
   <div class="grid2">
     <div class="card">
-      <label>Polling rate <select id="sysReportRate"><option value="3">1000 Hz</option><option value="4">2000 Hz</option><option value="5">4000 Hz</option><option value="6">8000 Hz</option></select></label>
-      <label>Key response / debounce (1–5) <input type="number" id="sysKeyDelay" min="1" max="5" step="1" value="2"></label>
-      <label>System mode <select id="sysSystemMode"><option value="0">Windows</option><option value="1">macOS</option><option value="2">iOS</option><option value="3">Android</option></select></label>
-      <label>Knob press mode <select id="sysPushButton"><option value="0">Volume</option><option value="1">Keyboard brightness</option><option value="2">Screen brightness</option></select></label>
+      <h3>Appearance</h3>
+      <div class="row theme-toggle" role="group" aria-label="App theme">
+        <button id="themeDark" type="button">🌙 Dark</button>
+        <button id="themeLight" type="button">☀️ Light</button>
+      </div>
+      <p class="hint">Applies to the whole app and is remembered.</p>
     </div>
     <div class="card">
-      <label><input type="checkbox" id="sysLockWin"> Lock Win key</label>
-      <label><input type="checkbox" id="sysLockAltTab"> Lock Alt+Tab</label>
-      <label><input type="checkbox" id="sysLockAltF4"> Lock Alt+F4</label>
-      <label>Screen clock <select id="sysTftTime"><option value="0">12-hour</option><option value="1">24-hour</option></select></label>
-      <label><input type="checkbox" id="sysNkro"> NKRO switch</label>
-      <label><input type="checkbox" id="sysWakeup"> Single-key wakeup</label>
+      <h3>Keyboard</h3>
+      <label>Return rate (polling) <select id="sysReportRate"><option value="3">1000 Hz</option><option value="4">2000 Hz</option><option value="5">4000 Hz</option><option value="6">8000 Hz</option></select></label>
+      <label>Key response time (1–5) <input type="number" id="sysKeyDelay" min="1" max="5" step="1" value="2"></label>
+      <p class="hint normal-only">Changing the return rate briefly disconnects the keyboard.</p>
+      <div class="row">
+        <button id="systemApply" class="primary" disabled>Apply</button>
+      </div>
+      <p id="systemStatus" class="mono">Connect the keyboard to see current settings.</p>
     </div>
   </div>
-  <div class="row">
-    <button id="systemApply" class="primary" disabled>Apply system settings…</button>
-    <button id="systemRestore" disabled>Restore original</button>
+  <div class="card dev-only controls-card">
+    <h3>Developer system options</h3>
+    <p class="hint">Game-mode block (read 0x11 / write 0x21, 56 B, bundle-documented layout; test unit reads polling 8000 Hz, keyDelay 2, Windows). Writes send the whole block built from a fresh read, changing only the fields shown — unknown, Hall-effect and sleep bytes are preserved exactly. <strong>Sleep is display-only</strong>: its encoding is unresolved (minutes vs preset index), so this app will not write it. Polling-rate changes re-enumerate USB — expect a disconnect/reconnect. One field at a time for first tests.</p>
+    <div class="grid2">
+      <div>
+        <label>System mode <select id="sysSystemMode"><option value="0">Windows</option><option value="1">macOS</option><option value="2">iOS</option><option value="3">Android</option></select></label>
+        <label>Knob press mode <select id="sysPushButton"><option value="0">Volume</option><option value="1">Keyboard brightness</option><option value="2">Screen brightness</option></select></label>
+      </div>
+      <div>
+        <label><input type="checkbox" id="sysLockWin"> Lock Win key</label>
+        <label><input type="checkbox" id="sysLockAltTab"> Lock Alt+Tab</label>
+        <label><input type="checkbox" id="sysLockAltF4"> Lock Alt+F4</label>
+        <p class="hint">Screen clock format: no 12/24-hour option — this firmware always displays 24-hour style (verified 2026-12-24: both format-byte values still showed 00:45 after clock sync). Clock sync itself is in the Screen tab.</p>
+        <label><input type="checkbox" id="sysNkro"> NKRO switch</label>
+        <label><input type="checkbox" id="sysWakeup"> Single-key wakeup</label>
+      </div>
+    </div>
+    <div class="row">
+      <button id="systemRead" disabled>Read system settings</button>
+      <button id="systemRestore" disabled>Restore original</button>
+    </div>
   </div>
 </section>
 
@@ -274,21 +330,22 @@
   <div class="grid2">
     <div class="card">
       <h3>Clock sync</h3>
-      <p class="hint">Sets the keyboard clock to this computer's local time (cmd 34), over USB-C or the 2.4GHz dongle. There is no read-back for the clock — the echo only proves the request was processed. Check the screen after syncing.</p>
-      <button id="syncClock" class="primary" disabled>Sync clock now…</button>
-      <label><input type="checkbox" id="autoClock"> Sync clock automatically on connect</label>
+      <p class="hint dev-only">Sets the keyboard clock to this computer's local time (cmd 34), over USB-C or the 2.4GHz dongle. There is no read-back for the clock — the echo only proves the request was processed. Check the screen after syncing.</p>
+      <button id="syncClock" class="primary" disabled>Sync clock</button>
+      <label><input type="checkbox" id="autoClock"> Auto-sync on connect</label>
       <p id="clockStatus" class="mono"></p>
     </div>
     <div class="card">
-      <h3>Image / GIF upload <span class="tag">experimental · wired-only</span></h3>
-      <p class="hint" id="screenHint">Screen upload geometry for this exact model is not yet verified on hardware. Uploads go over the FF67 channel (cmd 50), which the 2.4GHz dongle does not expose — plug in USB-C for screen image/GIF (everything else works over the dongle). and may replace the factory screen animation; recovery may require the official driver or a keyboard reset combo. Only proceed if you accept that risk.</p>
+      <h3>Image / GIF upload <span class="tag">USB-C only</span></h3>
+      <p class="hint normal-only">USB-C only. May replace the factory screen animation.</p>
+      <p class="hint dev-only" id="screenHint">Verified on hardware (2026-12-24): the calibration still and a GIF both display correctly at 128×128. Uploads go over the FF67 channel (cmd 50), which the 2.4GHz dongle does not expose — plug in USB-C for screen image/GIF (everything else works over the dongle). An upload may replace the factory screen animation; recovery may require the official driver or a keyboard reset combo.</p>
       <div id="screenDrop" class="dropzone" tabindex="0">
         <strong>Drop an image or GIF here</strong>
-        <span>or click to pick a file — preview appears below before anything is sent</span>
+        <span>or click to pick a file</span>
         <input type="file" id="screenFile" accept="image/*" hidden>
       </div>
-      <p id="screenInfo" class="hint">No file chosen yet. Step 1 is still the calibration still below.</p>
-      <label>Geometry
+      <p id="screenInfo" class="hint">No file chosen yet.</p>
+      <label class="dev-only">Geometry
         <select id="screenGeom">
           <option value="128x128" selected>128 × 128 (best-supported for AK820 TFT)</option>
           <option value="240x135">240 × 135 (AK980-class TFT)</option>
@@ -296,31 +353,33 @@
         </select>
       </label>
       <label>Frame delay (ms) <input type="number" id="frameDelay" value="100" min="20" max="1000" step="10"></label>
-      <label><input type="checkbox" id="screenAck"> I understand this is experimental and may replace the factory screen</label>
+      <label><input type="checkbox" id="screenAck"> I understand this may replace the factory screen</label>
       <div class="row">
-        <button id="uploadScreen" class="primary" disabled>Upload to screen…</button>
-        <button id="uploadCalibration" class="primary" disabled>Step 1 · Upload calibration still…</button>
+        <button id="uploadScreen" class="primary" disabled>Upload</button>
+        <button id="clearScreenFile" disabled>Cancel selection</button>
+        <button id="uploadCalibration" class="primary dev-only" disabled>Step 1 · Upload calibration still…</button>
         <button id="cancelUpload" disabled>Cancel</button>
       </div>
-      <p class="hint"><strong>Test this first:</strong> the calibration still is a generated pattern (colour bars R G B W C M Y K on top, red/green/blue/white quadrants, distinct corner blocks, centre cross) sent as a duplicated still. One upload shows whether geometry, orientation and colour order are right — compare the panel with the preview below. A 1-frame GIF/still is duplicated to 2 identical frames automatically (the old 1-frame header rendered black on the author's unit, 2026-12-23, despite all packets acking).</p>
+      <p class="hint dev-only"><strong>Test this first:</strong> the calibration still is a generated pattern (colour bars R G B W C M Y K on top, red/green/blue/white quadrants, distinct corner blocks, centre cross) sent as a duplicated still. One upload shows whether geometry, orientation and colour order are right — compare the panel with the preview below. A 1-frame GIF/still is duplicated to 2 identical frames automatically (the old 1-frame header rendered black on the test unit, 2026-12-23, despite all packets acking).</p>
       <progress id="uploadProgress" max="100" value="0" class="hidden"></progress>
       <p id="screenStatus" class="mono"></p>
-      <div class="preview-wrap"><canvas id="screenPreview" width="128" height="128"></canvas><span class="hint">Preview = exactly what will be encoded (RGB565, centre-fit)</span></div>
+      <div class="preview-wrap"><canvas id="screenPreview" width="128" height="128"></canvas><span class="hint dev-only">Preview = exactly what will be encoded (RGB565, centre-fit)</span></div>
     </div>
   </div>
 </section>
 
 <section id="tab-profiles" class="panel hidden">
   <h2>Profiles &amp; backup</h2>
-  <p class="hint">A profile holds keymaps, effect, per-key colours and system options read from the keyboard. A backup is taken automatically before every write. Restoring writes each block through the same gated, verified path.</p>
-  <div class="row">
+  <p class="hint normal-only">Save your whole keyboard setup, or restore an earlier one. Backups are made automatically before changes.</p>
+  <p class="hint dev-only">A profile holds keymaps, effect, per-key colours and system options read from the keyboard. A backup is taken automatically before every write. Restoring writes each block through the same gated, verified path.</p>
+  <div class="row toolbar">
     <input id="profileName" placeholder="Profile name">
     <button id="saveProfile" disabled>Save current as profile</button>
-    <button id="exportProfile" disabled>Export selected…</button>
-    <label class="filebtn">Import profile… <input type="file" id="importProfile" accept=".json,application/json" hidden></label>
+    <button id="exportProfile" disabled>Export latest</button>
+    <label class="filebtn">Import profile <input type="file" id="importProfile" accept=".json,application/json" hidden></label>
   </div>
   <div id="profileList"></div>
-  <div class="card">
+  <div class="card dev-only">
     <h3>Onboard profile slots</h3>
     <p id="onboardProfileStatus" class="mono">Connect and refresh status — shown only if the keyboard reports more than one onboard slot.</p>
     <label>Slot <input type="number" id="onboardProfileSlot" min="1" max="9" step="1" value="1"></label>
@@ -328,15 +387,15 @@
     <p class="hint">Switching changes every stored setting at once and other slots cannot be backed up from the host. Save a host profile first.</p>
   </div>
   <h3>Automatic backups</h3>
-  <div id="backupList" class="mono">No backups yet.</div>
+  <div id="backupList">No backups yet.</div>
 </section>
 
-<section id="tab-device" class="panel hidden">
+<section id="tab-device" class="panel hidden dev-only">
   <h2>Device &amp; diagnostics</h2>
   <div class="grid2">
     <div class="card">
       <h3>Discovery</h3>
-      <p class="hint">2.4GHz dongle (HS USB Dongle 0C45:FEFC): full config over the FF80 channel is proven on the author's unit — config reads matched wired and a lighting write verified (2026-12-19). The official web driver cannot configure over the dongle. Frames chunk at 24 data bytes (32-byte payload) vs 56 wired, with the same safety gates. Screen image/GIF stays wired-only (FF67 channel absent on dongle); FF70 is never probed.</p>
+      <p class="hint">2.4GHz dongle (HS USB Dongle 0C45:FEFC): full config over the FF80 channel is proven on the test unit — config reads matched wired and a lighting write verified (2026-12-19). The official web driver cannot configure over the dongle. Frames chunk at 24 data bytes (32-byte payload) vs 56 wired, with the same safety gates. Screen image/GIF stays wired-only (FF67 channel absent on dongle); FF70 is never probed.</p>
       <label>Vendor ID (hex) <input id="vid" value="0C45" maxlength="4"></label>
       <label>Product ID (hex, blank = any) <input id="pid" value="" maxlength="4" placeholder="any"></label>
       <div class="row">
@@ -363,8 +422,9 @@
 
 <section id="tab-about" class="panel hidden">
   <h2>About</h2>
-  <p><strong>AK820 Configurator v1.5.0</strong> — an original, offline desktop app for the Ajazz AK820 V2 Pro, built because the official tool is a web driver that needs a browser tab (and doesn't configure over the 2.4GHz dongle — this app does, proven on the author's unit).</p>
+  <p><strong>AK820 Configurator v3.0.0</strong> — offline configurator for the Ajazz AK820 V2 Pro, over USB-C and the 2.4GHz dongle. No account, no browser tab.</p>
   <p>Unofficial project. Not affiliated with or endorsed by Ajazz. No Ajazz logos or assets are used. Keep the official web driver (ajazz.driveall.cn) bookmarked as your recovery path.</p>
+  <div class="dev-only">
   <h3>Safety model</h3>
   <ul>
     <li>Only allowlisted AA/55 commands can be built; firmware flashing, factory reset and bootloader commands do not exist in this app.</li>
@@ -372,14 +432,18 @@
     <li>Any mismatch closes the write gate instead of retrying blindly.</li>
     <li>Knob, Fn and tail keymap slots are protected; firmware-function entries are never introduced or moved.</li>
     <li>Screen upload is experimental-gated and wired-only (FF67 absent on dongle); clock sync has no read-back and says so.</li>
+    <li>The light bar is Fn + Enter only: this firmware rejects host light-bar writes (verified), so the app contains no light-bar write path at all.</li>
+    <li>Unknown keyboards are discovery-only: identity and usage pages are reported, writes stay disabled until a profile exists.</li>
     <li>Dongle config (FF80) uses the identical gates at 24-byte chunks; FF70 is never probed.</li>
   </ul>
+  </div>
   <h3>Settings</h3>
   <label><input type="checkbox" id="autoReconnect" checked> Auto-reconnect to previously granted keyboard on launch</label>
-  <label><input type="checkbox" id="confirmWrites" checked disabled> Always confirm writes (cannot be disabled)</label>
+    <p class="hint">Developer mode (sidebar) shows diagnostics and protocol details.</p>
+  <div class="dev-only">
   <h3>Keyboard shortcuts (manual vs observed)</h3>
   <ul>
-    <li>Fn + Enter — light-bar effect cycle incl. off (<strong>observed</strong> on author's unit).</li>
+    <li>Fn + Enter — light-bar effect cycle incl. off (<strong>observed</strong> on test unit).</li>
     <li>Fn + \| — key lighting effect cycle (20 modes, manual).</li>
     <li>Fn + ↑ / ↓ — key brightness (observed: ↓ dims keys only, not the bar).</li>
     <li>Fn + ← — manual says ambient colour; <strong>observed: key light only</strong>. Fn + − — manual says backlight colour; <strong>observed: key speed</strong>. Trust observed on this firmware.</li>
@@ -387,14 +451,17 @@
   </ul>
   <h3>Credits</h3>
   <p>Protocol knowledge stands on community reverse-engineering: OpenKey (sonix-aa55) and the Keymotion AA-family protocol reference. See docs/research.md in the repository.</p>
+  </div>
 </section>
 </main>
-
 <footer>
-  <p>Recovery: official web driver — https://ajazz.driveall.cn/ · This app never flashes firmware or factory-resets.</p>
+  <p>Unofficial app · Recovery: https://ajazz.driveall.cn/</p>
 </footer>
+</div>
+</div>
 <script src="../src/protocol.js"></script>
 <script src="../src/designs.js"></script>
+<script src="../src/registry.js"></script>
 <script src="layout.js"></script>
 <script src="app.js"></script>
 </body>

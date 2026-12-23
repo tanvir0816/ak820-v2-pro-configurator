@@ -66,7 +66,7 @@ Discovery defaults to PID 80B1. New probe section: connect FF68 only, passive
 input-report listener (sends nothing), and a confirmation-gated `AA 10` read.
 All config writes remain disabled.
 
-## Update 2026-12-19 — AA/55 PROVEN on the author's unit (device-info read)
+## Update 2026-12-19 — AA/55 PROVEN on the test unit (device-info read)
 The author ran v0.2 wired. Passive listen: no vendor-channel input reports from
 key presses (expected — FF68 only answers requests). `AA 10` query answered
 immediately: `55 10 30 00 00 00 01 00 | 00 00 00 12 45 0C B1 80 38 01 00 00
@@ -118,7 +118,7 @@ Reconciliation vs docs:
   (Keymotion example: mode 11 rainbow brightness 5 speed 3), supporting
   the field offsets. Color FFFFFF is the documented custom-color read-back.
 Confirmed: offsets for mode/color/rainbow/brightness/speed/direction on
-tthe author's unit (values sane + factory-shape match). Inferred: brightness max
+tthe test unit (values sane + factory-shape match). Inferred: brightness max
 exactly 6; speed/direction ranges; per-mode names (UI uses numbers).
 v0.4 enables ONLY cmd 23 through: fresh read -> confirm dialog with exact
 before/after bytes -> single write -> echo byte-match -> read-back compare

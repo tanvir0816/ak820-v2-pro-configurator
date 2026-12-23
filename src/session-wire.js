@@ -11,10 +11,28 @@
 // callback strictly once even if a duplicate listener ever exists.
 const wiredSessions = new WeakSet();
 
-function wireSession(ses) {
+function wireSession(ses, opts) {
   if (!ses || wiredSessions.has(ses)) return false;
   wiredSessions.add(ses);
-  ses.setPermissionCheckHandler((_wc, permission) => permission === 'hid');
+  // 'media' is for Musical Rhythm audio capture (system-audio loopback
+  // via display media, or the optional microphone). Nothing is recorded.
+  ses.setPermissionCheckHandler((_wc, permission) =>
+    permission === 'hid' || permission === 'media');
+  // System-audio loopback (like the official driver: no microphone).
+  // Renderer calls getDisplayMedia({video:true,audio:true}); we hand
+  // back the primary screen + 'loopback' audio automatically, no picker.
+  // The video track also feeds Screen light linkage colour sampling.
+  if (ses.setDisplayMediaRequestHandler && opts && opts.getDisplaySources) {
+    ses.setDisplayMediaRequestHandler(async (_request, callback) => {
+      try {
+        const sources = await opts.getDisplaySources();
+        const screen = (sources || []).find((src) => String(src.id).startsWith('screen:'))
+          || (sources || [])[0];
+        if (screen) callback({ video: screen, audio: 'loopback' });
+        else callback({});
+      } catch (_e) { callback({}); }
+    }, { useSystemPicker: false });
+  }
   ses.setDevicePermissionHandler((details) => details.deviceType === 'hid');
   ses.on('select-hid-device', (event, details, callback) => {
     event.preventDefault();

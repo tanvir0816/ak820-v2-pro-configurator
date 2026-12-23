@@ -5,20 +5,18 @@ const p = require('../src/protocol.js');
 const D = require('../src/designs.js');
 const L = require('../renderer/layout.js');
 
-test('v1.5 light-box/side-light reads allowlisted, writes experimental wired-only', () => {
-  for (const cmd of [0x1b, 0x1d, 0x1f])
-    assert.doesNotThrow(() => p.buildReadRequest(cmd, 0, 24, true));
-  assert.strictEqual(p.READ_BLOCKS.length, 12);
-  const cur = new Uint8Array(24); cur.set([2, 10, 20, 30, 99, 98, 97, 96, 1, 4, 3], 0); cur[23] = 77;
-  const next = p.buildLightBoxBytes(cur, { mode: 5, brightness: 6 });
-  assert.strictEqual(next[0], 5); assert.strictEqual(next[9], 6);
-  assert.deepStrictEqual(Array.from(next.slice(4, 8)), [99, 98, 97, 96], 'unknown bytes preserved');
-  assert.strictEqual(next[23], 77);
-  assert.throws(() => p.buildLightBoxBytes(cur, { mode: 16 }), /mode/);
-  assert.throws(() => p.buildLightBoxBytes(new Uint8Array(3), {}), /24 bytes/);
-  const plan = p.planTransportBlockWrite(0x2b, next, 'wired');
-  assert.strictEqual(plan.length, 1);
-  assert.deepStrictEqual(Array.from(plan[0].request.slice(0, 8)), [0xaa, 0x2b, 24, 0, 0, 0, 1, 0]);
+test('v2.0 light-bar writes removed: 0x2B/0x2D not allowlisted, blocks not read', () => {
+  // Hardware-verified 2026-12-24: firmware rejects host light-bar control.
+  assert.strictEqual(p.READ_BLOCKS.length, 10);
+  for (const cmd of [0x1b, 0x1d])
+    assert.throws(() => p.buildReadRequest(cmd, 0, 24, true), /not a documented read/);
+  assert.doesNotThrow(() => p.buildReadRequest(0x1f, 0, 24, true));
+  for (const cmd of [0x2b, 0x2d]) {
+    assert.throws(() => p.planTransportBlockWrite(cmd, new Uint8Array(24), 'wired'));
+    assert.throws(() => p.buildWriteRequest(cmd, 0, new Uint8Array(24), true), /allowlist/);
+  }
+  assert.strictEqual(p.buildLightBoxBytes, undefined);
+  assert.strictEqual(p.LIGHT_BOX_BLOCKS, undefined);
 });
 
 test('v1.5 macro codec round-trip, caps, text mapping', () => {
@@ -49,17 +47,23 @@ test('v1.5 macro write plan is page-aligned past 1KB', () => {
 
 test('v1.5 system options decode, whitelist, sleep/HE preserved', () => {
   const cur = new Uint8Array(56);
-  cur.set([0, 0, 0, 5, 2, 6, 0, 0, 11, 22], 0); cur[14] = 33;
+  cur.set([0, 0, 0, 5, 2, 6, 0, 1, 11, 22], 0); cur[14] = 33;
   const o = p.parseSystemOptions(cur);
   assert.strictEqual(o.reportRateHz, 8000);
   assert.strictEqual(o.sleepTimeRaw, 5);
   const next = p.buildSystemOptionsBytes(cur, { reportRate: 3, gameModeLocks: 5, keyDelay: 4 });
   assert.strictEqual(next[5], 3); assert.strictEqual(next[1], 5); assert.strictEqual(next[4], 4);
   assert.strictEqual(next[3], 5, 'sleep untouched');
+  assert.strictEqual(next[7], 1, 'clock-format byte preserved (firmware ignores it, verified 2026-12-24)');
+  assert.strictEqual(o.clockFmtRaw, 1);
+  assert.strictEqual(o.tftDisplayTime, undefined, 'no editable clock-format field');
+  assert.throws(() => p.buildSystemOptionsBytes(cur, { tftDisplayTime: 0 }), /not editable/);
   assert.deepStrictEqual([next[8], next[9], next[14]], [11, 22, 33], 'HE bytes preserved');
   assert.throws(() => p.buildSystemOptionsBytes(cur, { sleepTime: 10 }), /not editable/);
   assert.throws(() => p.buildSystemOptionsBytes(cur, { reportRate: 2 }), /range/);
   assert.match(p.describeSystemOptions(cur), /8000Hz/);
+  assert.match(p.describeSystemOptions(cur), /clockFmtRaw=1/);
+  assert.doesNotMatch(p.describeSystemOptions(cur), /clock=(12h|24h)/);
 });
 
 test('v1.5 second colour, direction labels, profile switch guard', () => {

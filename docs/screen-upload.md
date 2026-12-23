@@ -4,7 +4,7 @@ Status: **experimental, not hardware-verified on the AK820 V2 Pro**
 (`0C45:80B1`, firmware bcd `0x0138`, model `0x0029`, maxFrames 255).
 Wired USB-C only; the 2.4 GHz dongle exposes no FF67 channel.
 
-## Hardware result, 2026-12-23 (author's unit, v1.2.0, wired)
+## Hardware result, 2026-12-23 (test unit, v1.2.0, wired)
 
 - A GIF file that itself contains **1 frame** was uploaded twice at
   128×128. Log: `Screen upload complete: 1 frames 128x128` both times,

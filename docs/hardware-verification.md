@@ -118,7 +118,7 @@ Verified on a real Ajazz AK820 V2 Pro (USB wired, `0C45:80B1`), 2026-12-19.
   records input reports during Fn+Enter, read-only) + honest UI
   copy. NOT yet hardware-tested.
 
-## v1.5.0 pending hardware tests (built 2026-12-23, not yet run)
+## v1.5.0 hardware tests — run 2026-12-24 (results below)
 - Light-bar round 4: 12-block calibration incl. light-box 0x1B /
   side-light 0x1D across Fn+Enter (read-only) — identifies block +
   mode values if exposed. Experimental 0x2B/0x2D write only after.
@@ -127,3 +127,52 @@ Verified on a real Ajazz AK820 V2 Pro (USB wired, `0C45:80B1`), 2026-12-19.
   re-enumerates USB). Musical Rhythm live frames wired. Second
   colour, game presets, live mirror, onboard profile (only if
   maxProfile > 1 reported).
+
+
+## v1.5.0 hardware verification (2026-12-24, wired, test unit)
+- **Design Studio Apply:** works, including repeat Apply without
+  reconnecting (the v1.3.3 normalisation fix holds on hardware).
+- **Screen:** calibration still displays; GIF upload displays.
+  128×128 geometry and the 2-frame duplication fix are confirmed.
+- **Macros:** text macro write read-back VERIFIED, then restored to
+  0 macros. (Binding a key to a macro still needs wizard anchors.)
+- **System:** read polling=8000Hz, keyDelay=2, system=Windows,
+  knob=volume, nkro=0, sleepRaw=5. Polling rate was not changed
+  (re-enumerates USB).
+- **Clock format: verified NON-functional (2026-12-24).** The
+  format byte (system-options byte 7, `tftDisplayTime`) written as
+  both 0 and 1 read back correctly, but the display kept showing
+  24-hour style (00:45) in both cases, even after clock sync
+  (cmd 34, echo MATCH) and a knob page refresh. The firmware
+  ignores the flag / always displays 24h. The 12/24-hour option was
+  removed in v2.0.1; byte 7 is preserved exactly on system writes
+  and reported raw as `clockFmtRaw`. Clock sync itself works.
+- **Musical Rhythm:** demo live frames ran, keys visibly moved,
+  Stop returned to the saved effect.
+- **Light bar round 4:** 12 blocks read across 7 Fn+Enter steps
+  (incl. light-box 0x1B and side-light 0x1D, both all-zero,
+  identical hashes); nothing changed except the battery byte.
+- **Light bar experimental writes (explicitly approved, one at a
+  time):** light-box 0x2B mode 1 then mode 5 (brightness 3) →
+  echo mismatch at addr 0, write gate closed, bar unchanged, no
+  disconnect. After app reconnect, side-light 0x2D mode 5 → bar
+  still lit. **Conclusion: this firmware does not implement host
+  light-bar control; Fn+Enter only. Do not retry these writes.**
+  v2.0 removes the wizards and the write paths entirely.
+- Still pending: Bangladesh-flag disc slot confirmation, saved-design
+  Apply after app restart, dongle per-key spot-check, macro binding,
+  brightness restore after dongle test.
+
+## Slot map verification (2026-12-24, wired, test unit)
+- Wizard anchors: Esc=0, Caps=48, A=49, Space=83 (F13 arrived each).
+  Enter at predicted slot 60 failed (slot 60 is the physical \ key);
+  an early Bksp anchor at slot 29 was wrong.
+- Batch F-key test + right-side probe arrivals pinned the true slots:
+  Bksp=92, Del=106, PgUp=105, End=107, \=60, Enter=76, Right Shift=75,
+  Up=90, Left=88, Down=89, Right=91. PgDn arrived unchanged while its
+  usage slot 108 was skipped by the probe cap, so **PgDn=108 is
+  inferred**, not directly probed.
+- Home is Fn+Del; there is no physical Home key (slot 104 stores the
+  Home usage). Physical right column: Del, PgUp, PgDn, End, Right.
+- Baked into v2.1.0 layout/profile defaults; Del is remappable,
+  protected slots remain 13–15, 85, 126, 127.

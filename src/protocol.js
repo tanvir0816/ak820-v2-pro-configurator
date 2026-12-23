@@ -2,13 +2,13 @@
 /**
  * Protocol layer for Ajazz AK820-family keyboards.
  *
- * SAFETY: the author's AK820 V2 Pro (USB wired) enumerated 2026-12-19 as
+ * SAFETY: the the test AK820 V2 Pro (USB wired) enumerated 2026-12-19 as
  * VID 0C45 PID 80B1, product "AJAZZ KEYBOARD", with vendor collections
  * FF68:0061 (input+output, no feature) and FF67:0061 (input+output+feature).
  * That shape + PID match the Sonix "AA/55" family (OpenKey sonix-aa55
  * catalogs 0C45:80B1; Keymotion AA docs: FF68 = 64-byte commands,
  * FF67 = screen). AA 10 device-info read and lighting write are PROVEN
- * on the author's unit wired (2026-12-19), and config reads + lighting
+ * on the test unit wired (2026-12-19), and config reads + lighting
  * write are PROVEN over the 2.4GHz dongle FF80 channel (see v1.2 section
  * below). All writes stay behind the gated flow (backup, fresh read,
  * confirmation, echo, read-back, restore). No firmware flashing,
@@ -118,7 +118,7 @@ function parseDeviceInfoReply(bytes) {
   // [2-3] macro memory bytes, [4-7] VID/PID LE, [8-9] firmware bcdDevice,
   // [14-15] model code, [16] link (0 cable, 2 receiver), [17] battery %,
   // [18] charge state 0-2 (meaning unknown), [22-23] max screen frames,
-  // [28] screen orientation (255 = no screen). Proven on the author's unit
+  // [28] screen orientation (255 = no screen). Proven on the test unit
   // 2026-12-19: VID/PID echo matched; other fields are as-documented but
   // not independently confirmed on this firmware.
   const d = b.slice(8);
@@ -169,12 +169,9 @@ const READ_BLOCKS = [
   // Macros: 400-byte pointer table + blocks; full size = macroMemoryBytes
   // from device-info, read only when that value is sane (see renderer).
   { cmd: 0x15, name: 'macros', size: 400 },
-  // v1.5: light-box / side-light blocks (24 B). Command IDs + layout from
-  // receiver1/io.tesseract IO-HID-API.md (vendor layout.js transcription;
-  // registry matches every verified AA command). Read-only calibration
-  // round 4 reads these across Fn+Enter; writes are experimental-gated.
-  { cmd: 0x1b, name: 'light-box', size: 24 },
-  { cmd: 0x1d, name: 'side-light', size: 24 },
+  // Light-box/side-light blocks (0x1B/0x1D) are deliberately NOT read:
+  // hardware-verified 2026-12-24 that this firmware does not implement
+  // host light-bar control (all-zero reads, writes rejected). Fn+Enter only.
   { cmd: 0x1f, name: 'factory-base-keymap', size: 512 },
 ];
 const READ_CMD_ALLOWLIST = new Set(READ_BLOCKS.map((b) => b.cmd));
@@ -214,7 +211,7 @@ function parseReadReply(bytes, cmd, addr, len) {
 
 /** Lighting effect, 16 bytes. WRITE form (Keymotion AA + OpenKey sonix-aa55
  * encoders agree): MODE R G B FF R2 G2 B2 RAINBOW BRIGHT SPEED DIR TYPE 00 AA 55.
- * READ form on the author's unit 2026-12-19: 0B FF FF FF 00 00 00 00 01 06 03 00
+ * READ form on the test unit 2026-12-19: 0B FF FF FF 00 00 00 00 01 06 03 00
  * 00 00 00 00 — byte4 and tail read back 00 (RAM copy is normalised; the FF
  * driverSetting byte and AA55 tail are write-side markers, not stored), and
  * brightness read 6, above Keymotion's 1-5 / OpenKey's 0-5 for other boards.
@@ -276,7 +273,7 @@ function parseMacroTable(bytes) {
 
 /** --- v0.4: the ONE enabled write: lighting effect (cmd 0x23) ---
  * Guard: buildEffectWrite refuses every other command; ranges are clamped
- * to what is documented or observed on the author's unit (brightness 0-6
+ * to what is documented or observed on the test unit (brightness 0-6
  * observed, speed 0-5 documented, direction 0-3, mode 0-19 or 20/21/0x80).
  * Unknown/reserved bytes are preserved from the fresh read except byte4
  * (=0xFF) and tail (=AA 55), which both community encoders always write
@@ -332,7 +329,7 @@ function verifyEffectEcho(reply, effectBytes) {
  * therefore accepted with a logged note; mode 0 (off) and built-in
  * modes stay strict. Custom color reads FFFFFF; byte4/tail read
  * 00. Rainbow (byte 8, colorMode in vendor terms — multi-state, not a
- * plain boolean) is normalised by this firmware: on the author's unit
+ * plain boolean) is normalised by this firmware: on the test unit
  * 2026-12-23 a lighting write echoed byte-for-byte yet read back
  * rainbow written=0 read=1 (mode/brightness/speed/direction verified),
  * so a rainbow-only difference is accepted and reported in `notes`,
@@ -384,13 +381,9 @@ const WRITE_BLOCKS = {
   // parity.md): whole 56 B from fresh read, unknown/HE/sleep bytes
   // preserved by buildSystemOptionsBytes whitelist.
   0x21: { name: 'system-options', size: 56, readCmd: 0x11 },
-  // Light box / side light (io.tesseract registry): EXPERIMENTAL, wired
-  // only, default off in UI. Official driver's light-box control
-  // disconnects the author's unit; mode values are undocumented, so the
-  // UI only writes back a fresh read with user-chosen fields changed and
-  // every unknown byte preserved. See docs/light-bar-deep-search.md.
-  0x2b: { name: 'light-box', size: 24, readCmd: 0x1b, experimental: true, wiredOnly: true },
-  0x2d: { name: 'side-light', size: 24, readCmd: 0x1d, experimental: true, wiredOnly: true },
+  // NOTE: light-box 0x2B / side-light 0x2D writes are NOT allowlisted:
+  // verified rejected by this firmware (2026-12-24); no light-bar write
+  // can be built. See docs/light-bar.md.
   0x32: { name: 'live-frame', size: 512, readCmd: null }, // RAM only
   0x34: { name: 'clock', size: 24, readCmd: null },      // echo only, no read-back
   0x50: { name: 'screen-upload', size: 4104, readCmd: null, channel: 'FF67', experimental: true },
@@ -575,6 +568,88 @@ function assertKeymapWriteSafe(before, after) {
   return true;
 }
 
+/** Right-side slot probe (v2.0.2). Hardware anchors verified Caps=48,
+ * Esc=0, Space=83, A=49, but Enter's predicted slot 60 FAILED (physical
+ * Enter stayed Enter; slot 60 stores \|), and the other right-side
+ * predicted slots store numpad/nav usages. The physical right-side keys
+ * therefore live in other slots. The probe finds every slot whose stored
+ * page-02 usage could belong to a right-side key, temporarily writes a
+ * distinct F13..F24 to each (user-confirmed, gated whole-table write),
+ * and the user presses the physical keys: whichever F-key arrives names
+ * that key's true slot. Restore puts the exact original table back.
+ * Ran on hardware 2026-12-24; true slots are baked into
+ * renderer/layout.js (v2.1.0). Probe kept for re-checks/new profiles. */
+const PROBE_NON_NUMPAD_USAGES = new Set([0x2a, 0x28, 0x4a, 0x4b, 0x4c, 0x4d,
+  0x4e, 0x4f, 0x50, 0x51, 0x52, 0x31, 0xe5]); // Bksp Enter Home PgUp Del End PgDn Right Left Down Up \| RightShift
+const PROBE_MAX_CANDIDATES = 12; // F13..F24
+function isProbeUsage(usage) {
+  return PROBE_NON_NUMPAD_USAGES.has(usage) || (usage >= 0x53 && usage <= 0x63);
+}
+function selectProbeCandidates(bytes, opts = {}) {
+  const cap = opts.cap == null ? PROBE_MAX_CANDIDATES : opts.cap;
+  if (!Number.isInteger(cap) || cap < 1 || cap > PROBE_MAX_CANDIDATES)
+    throw new Error('probe cap must be 1..' + PROBE_MAX_CANDIDATES);
+  const verified = new Set(opts.verifiedSlots || []);
+  const protectedSlots = opts.protectedSlots || PROTECTED_SLOTS;
+  const found = [], excluded = [];
+  for (let slot = 0; slot < 128 && slot * 4 + 4 <= bytes.length; slot++) {
+    const entry = Array.from(bytes.slice(slot * 4, slot * 4 + 4));
+    if (entry[0] !== 0x02 || !isProbeUsage(entry[2])) continue;
+    const item = { slot, usage: entry[2],
+      usageHex: '0x' + entry[2].toString(16).toUpperCase().padStart(2, '0'),
+      name: describeEntry(entry), entry, numpad: entry[2] >= 0x53 && entry[2] <= 0x63 };
+    if (protectedSlots.has(slot)) excluded.push({ ...item, reason: 'protected slot (knob/Fn/tail) — never written' });
+    else if (verified.has(slot)) excluded.push({ ...item, reason: 'already a verified anchor slot' });
+    else found.push(item);
+  }
+  // Non-numpad usages first (likelier to be the real right-side keys),
+  // then numpad usages; slot order within each group. Anything past the
+  // cap is reported in `skipped`, never silently dropped.
+  found.sort((a, b) => (a.numpad - b.numpad) || (a.slot - b.slot));
+  const candidates = found.slice(0, cap).map((c, i) => ({ ...c,
+    probeKey: 'F' + (13 + i), probeUsage: 0x68 + i }));
+  const skipped = found.slice(cap);
+  return { candidates, skipped, excluded };
+}
+function buildProbeKeymap(before, candidates) {
+  const after = Uint8Array.from(before);
+  for (const c of candidates) {
+    const now = Array.from(before.slice(c.slot * 4, c.slot * 4 + 4));
+    if (c.entry && now.some((v, j) => v !== c.entry[j]))
+      throw new Error('slot ' + c.slot + ' changed since the probe scan (' +
+        describeEntry(now) + ' now, was ' + c.name + '); re-scan before writing. No write sent.');
+    after.set([0x02, 0x00, c.probeUsage, 0x00], c.slot * 4);
+  }
+  assertKeymapWriteSafe(before, after);
+  return after;
+}
+function formatProbeResult(result) {
+  const r = result || {};
+  const lines = ['AK820 right-side slot probe result'];
+  if (r.startedAt) lines.push('Started: ' + r.startedAt);
+  lines.push('', 'Candidate assignments (slot: stored usage -> probe key):');
+  for (const c of r.candidates || [])
+    lines.push('  slot ' + c.slot + ': ' + c.name + ' (' + c.usageHex + ') -> ' + c.probeKey);
+  if (!(r.candidates || []).length) lines.push('  (none)');
+  if ((r.skipped || []).length) {
+    lines.push('', 'Skipped candidates (over the 12-candidate cap, NOT probed):');
+    for (const c of r.skipped)
+      lines.push('  slot ' + c.slot + ': ' + c.name + ' (' + c.usageHex + ')');
+  }
+  if ((r.excluded || []).length) {
+    lines.push('', 'Excluded matching slots (not written):');
+    for (const c of r.excluded)
+      lines.push('  slot ' + c.slot + ': ' + c.name + ' (' + c.usageHex + ') — ' + c.reason);
+  }
+  lines.push('', 'Arrivals in press order (physical key pressed -> what arrived):');
+  for (const a of r.arrivals || [])
+    lines.push('  ' + (a.at || '') + ' ' + a.key + ' (' + a.code + ')' +
+      (a.slot != null ? ' = slot ' + a.slot : ' — not a probe F-key; that physical key\'s slot was not in the candidate set'));
+  if (!(r.arrivals || []).length) lines.push('  (none recorded)');
+  lines.push('', 'Restored: ' + (r.restored ? 'yes — original keymap restored and verified' : 'NO — probe still active or restore not confirmed'));
+  return lines.join('\n');
+}
+
 /** Per-key color table: 128 x [index,R,G,B], tag must equal index. */
 function buildColorTable(colorsBySlot) {
   const t = new Uint8Array(512);
@@ -664,7 +739,7 @@ const DONGLE_CANDIDATES = [
  * inference. Frames capped at 140 in UI despite maxFrames=255
  * (exceeding a sibling board's limit overwrote menu graphics).
  *
- * 2026-12-23 hardware result (author's unit, wired, v1.2.0): a 1-frame
+ * 2026-12-23 hardware result (test unit, wired, v1.2.0): a 1-frame
  * GIF (the file itself has 1 frame) uploaded twice at 128x128, all
  * 9 packets acked 55 41 each time, yet the GIF page was black while
  * clock/menu pages worked. A 1-frame header is [01 00 FF...]: under AA
@@ -802,7 +877,7 @@ function parseDongleProbeReply(bytes) {
 }
 
 /** --- v1.2 dongle config transport (FEFC FF80, 32-byte payload) ---
- * PROVEN on the author's unit 2026-12-19: over the 2.4GHz dongle,
+ * PROVEN on the test unit 2026-12-19: over the 2.4GHz dongle,
  * config reads (lighting effect mode 11 / brightness 6, base + Fn
  * keymaps 98/128 non-zero slots) matched the wired dump, and a
  * lighting brightness write 6->5 (cmd 23) echoed MATCH with read-back
@@ -929,49 +1004,6 @@ function verifyDongleEffectEcho(reply, effectBytes) {
   return verifyTransportWriteEcho(reply, EFFECT_WRITE_CMD, 0, effectBytes, 'dongle');
 }
 
-
-/** --- v1.5: light box / side light (24 B blocks) ---
- * Layout (receiver1/io.tesseract IO-HID-API.md, vendor layout.js
- * transcription): [0]=mode, [1..3]=RGB, [8]=colorMode, [9]=brightness,
- * [10]=speed; bytes 4-7 and 11-23 unnamed/reserved. Unlike the main
- * effect there is NO documented forced FF byte, secondary colour,
- * direction or AA55 tail — so buildLightBoxBytes preserves every byte
- * it does not explicitly change, from a fresh read. Mode VALUES for the
- * 7 official effects are undocumented; ranges below are UI guards, not
- * firmware facts, and the write stays experimental + wired-only. */
-const LIGHT_BOX_BLOCKS = {
-  'light-box': { readCmd: 0x1b, writeCmd: 0x2b },
-  'side-light': { readCmd: 0x1d, writeCmd: 0x2d },
-};
-function parseLightBox(bytes) {
-  const b = Array.from(bytes || []);
-  if (b.length < 24) return { ok: false };
-  return { ok: true, mode: b[0], color: b.slice(1, 4), colorMode: b[8],
-    brightness: b[9], speed: b[10], rawHex: toHex(b.slice(0, 24)),
-    allZero: b.slice(0, 24).every((v) => v === 0) };
-}
-function buildLightBoxBytes(current, changes) {
-  const b = Uint8Array.from((current || []).slice(0, 24));
-  if (b.length < 24) throw new Error('current light-box block must be 24 bytes (fresh read required)');
-  const c = { ...parseLightBox(b), ...changes };
-  if (!Number.isInteger(c.mode) || c.mode < 0 || c.mode > 15)
-    throw new Error('light-box mode must be 0..15 (values undocumented; calibration round 4 maps them)');
-  for (const [k, hi] of [['brightness', 6], ['speed', 5], ['colorMode', 1]])
-    if (!Number.isInteger(c[k]) || c[k] < 0 || c[k] > hi)
-      throw new Error('light-box ' + k + ' must be 0..' + hi + ' (range unverified on this firmware)');
-  const color = c.color || [255, 255, 255];
-  b[0] = c.mode; b[1] = color[0] & 0xff; b[2] = color[1] & 0xff; b[3] = color[2] & 0xff;
-  b[8] = c.colorMode; b[9] = c.brightness; b[10] = c.speed;
-  return b; // bytes 4-7, 11-23 preserved exactly as read
-}
-function describeLightBox(bytes) {
-  const e = parseLightBox(bytes);
-  if (!e.ok) return 'unreadable';
-  const hex = (v) => v.toString(16).toUpperCase().padStart(2, '0');
-  return 'mode=' + e.mode + ' color=#' + e.color.map(hex).join('') +
-    ' colorMode=' + e.colorMode + ' brightness=' + e.brightness + ' speed=' + e.speed +
-    (e.allZero ? ' (all zero — block may be unimplemented or off)' : '');
-}
 
 /** --- v1.5: macros (cmd 0x15 read / 0x25 write) ---
  * Image (Keymotion AA): addresses 0..399 = 100 LE u32 block addresses
@@ -1108,6 +1140,65 @@ function describeMacroEvents(events) {
   return parts.join(' ');
 }
 
+/** KeyboardEvent.code -> HID keyboard usage, for macro recording.
+ * Covers letters/digits/punctuation, F1-F24, nav/editing, arrows,
+ * modifiers (left/right distinct), numpad. Unknown codes -> null. */
+const KEY_CODE_TO_HID = (() => {
+  const m = {};
+  'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').forEach((ch, i) => { m['Key' + ch] = 0x04 + i; });
+  '123456789'.split('').forEach((ch, i) => { m['Digit' + ch] = 0x1e + i; });
+  m.Digit0 = 0x27;
+  for (let i = 1; i <= 24; i++) m['F' + i] = i <= 12 ? 0x39 + i : 0x68 + (i - 13);
+  Object.assign(m, {
+    Enter: 0x28, Escape: 0x29, Backspace: 0x2a, Tab: 0x2b, Space: 0x2c,
+    Minus: 0x2d, Equal: 0x2e, BracketLeft: 0x2f, BracketRight: 0x30,
+    Backslash: 0x31, Semicolon: 0x33, Quote: 0x34, Backquote: 0x35,
+    Comma: 0x36, Period: 0x37, Slash: 0x38, CapsLock: 0x39,
+    PrintScreen: 0x46, ScrollLock: 0x47, Pause: 0x48, Insert: 0x49,
+    Home: 0x4a, PageUp: 0x4b, Delete: 0x4c, End: 0x4d, PageDown: 0x4e,
+    ArrowRight: 0x4f, ArrowLeft: 0x50, ArrowDown: 0x51, ArrowUp: 0x52,
+    NumLock: 0x53, NumpadDivide: 0x54, NumpadMultiply: 0x55,
+    NumpadSubtract: 0x56, NumpadAdd: 0x57, NumpadEnter: 0x58,
+    NumpadDecimal: 0x63, ContextMenu: 0x65,
+    ControlLeft: 0xe0, ShiftLeft: 0xe1, AltLeft: 0xe2, MetaLeft: 0xe3,
+    ControlRight: 0xe4, ShiftRight: 0xe5, AltRight: 0xe6, MetaRight: 0xe7,
+  });
+  for (let i = 1; i <= 9; i++) m['Numpad' + i] = 0x58 + i;
+  m.Numpad0 = 0x62;
+  return m;
+})();
+function keyCodeToHidUsage(code) {
+  return Object.prototype.hasOwnProperty.call(KEY_CODE_TO_HID, code)
+    ? KEY_CODE_TO_HID[code] : null;
+}
+/** Raw recorded input [{code, press, t}] -> macro events.
+ * Delay stored on an entry is the pause AFTER it, so it is the gap to
+ * the next recorded event (clamped 5..65535 ms; last entry 0). With
+ * recordDelays=false every gap is fixedDelayMs. Keys still held at the
+ * end get synthetic releases so playback never leaves a key stuck.
+ * Auto-repeat keydowns (press while already held) are dropped. */
+function recordedToMacroEvents(raw, opts = {}) {
+  const recordDelays = opts.recordDelays !== false;
+  const fixed = Math.max(5, Math.min(65535, Math.round(opts.fixedDelayMs) || 30));
+  const held = new Set(); const seq = [];
+  for (const r of raw || []) {
+    const usage = keyCodeToHidUsage(r.code);
+    if (usage === null) continue;
+    if (r.press) { if (held.has(usage)) continue; held.add(usage); }
+    else { if (!held.has(usage)) continue; held.delete(usage); }
+    seq.push({ code: usage, press: !!r.press, t: r.t || 0 });
+  }
+  for (const usage of [...held].reverse())
+    seq.push({ code: usage, press: false, t: seq.length ? seq[seq.length - 1].t : 0 });
+  return seq.map((e, i) => ({
+    delay: i === seq.length - 1 ? 0
+      : recordDelays ? Math.max(5, Math.min(65535, Math.round(seq[i + 1].t - e.t)))
+      : fixed,
+    code: e.code,
+    flag: e.press ? MACRO_FLAG.keyPress : MACRO_FLAG.keyRelease,
+  }));
+}
+
 /** Direction codes per effect (Keymotion AA measured table; code 2
  * behaves like 1, code 3 like 0). Modes not listed ignore direction. */
 const DIRECTION_LABELS = {
@@ -1123,18 +1214,22 @@ function directionLabels(mode) {
 
 
 /** --- v1.5: system options / game mode (0x11 read / 0x21 write, 56 B) ---
- * Layout bundle-derived, corroborated by author's unit read
+ * Layout bundle-derived, corroborated by test unit read
  * 00 00 00 05 02 06 00... (locks 0, sleep 5, keyDelay 2, reportRate 6 =
  * 8000 Hz, systemMode Windows). See docs/official-parity.md.
  * buildSystemOptionsBytes whitelists editable fields; sleep byte 3 is
- * NEVER written (encoding conflict: minutes vs preset index), HE bytes
+ * NEVER written (encoding conflict: minutes vs preset index) and the
+ * clock-format byte 7 (tftDisplayTime) is NEVER written either: on the
+ * test unit both 0 and 1 left the display showing 24h style (00:45),
+ * even after clock sync + knob page refresh (verified 2026-12-24), so
+ * the 12/24h option was removed in v2.0.1 and byte 7 is preserved
+ * exactly from the fresh read. HE bytes
  * 8/9/11/14 and all reserved bytes are preserved from the fresh read. */
 const SYSTEM_OPTION_FIELDS = {
   gameModeLocks: { byte: 1, min: 0, max: 7 },      // bit0 Win, bit1 Alt+Tab, bit2 Alt+F4
   keyDelay: { byte: 4, min: 1, max: 5 },           // debounce index
   reportRate: { byte: 5, values: [3, 4, 5, 6] },   // 1K/2K/4K/8K Hz; re-enumerates USB
   systemMode: { byte: 6, min: 0, max: 3 },         // Win/macOS/iOS/Android
-  tftDisplayTime: { byte: 7, min: 0, max: 1 },     // 0=12h 1=24h
   singleKeyWakeup: { byte: 15, min: 0, max: 1 },
   pushButtonMode: { byte: 16, min: 0, max: 2 },    // knob: volume/kb bright/screen bright
   nkroSwitch: { byte: 17, min: 0, max: 1 },
@@ -1144,7 +1239,7 @@ function parseSystemOptions(bytes) {
   const b = Array.from(bytes || []);
   if (b.length < 56) return { ok: false };
   const out = { ok: true, rawHex: toHex(b.slice(0, 56)),
-    sleepTimeRaw: b[3], fnSwitch: b[2],
+    sleepTimeRaw: b[3], fnSwitch: b[2], clockFmtRaw: b[7],
     wirelessReportRate: b[18] | (b[19] << 8),
     powerMode: b[20], officeMode: b[23], lightPositionControl: b[24] };
   for (const [k, f] of Object.entries(SYSTEM_OPTION_FIELDS)) out[k] = b[f.byte];
@@ -1157,7 +1252,8 @@ function buildSystemOptionsBytes(current, changes) {
   for (const [k, v] of Object.entries(changes || {})) {
     const f = SYSTEM_OPTION_FIELDS[k];
     if (!f) throw new Error('system option ' + k + ' is not editable ' +
-      '(sleep encoding unresolved; HE/reserved bytes are preserved, never written)');
+      '(sleep encoding unresolved, clock-format byte ignored by firmware; ' +
+      'HE/reserved bytes are preserved, never written)');
     if (f.values ? !f.values.includes(v) : (!Number.isInteger(v) || v < f.min || v > f.max))
       throw new Error('system option ' + k + ' value out of documented range');
     b[f.byte] = v;
@@ -1172,7 +1268,8 @@ function describeSystemOptions(bytes) {
   return 'polling=' + (o.reportRateHz ? o.reportRateHz + 'Hz' : 'code ' + o.reportRate) +
     ' keyDelay=' + o.keyDelay + ' system=' + ['Windows', 'macOS', 'iOS', 'Android'][o.systemMode] +
     ' locks=' + locks + ' knob=' + ['volume', 'keyboard brightness', 'screen brightness'][o.pushButtonMode] +
-    ' clock=' + (o.tftDisplayTime ? '24h' : '12h') + ' nkro=' + o.nkroSwitch +
+    ' clockFmtRaw=' + o.clockFmtRaw +
+    ' (firmware displays 24h regardless, verified 2026-12-24) nkro=' + o.nkroSwitch +
     ' sleepRaw=' + o.sleepTimeRaw + ' (encoding unresolved: minutes or preset index)';
 }
 
@@ -1194,7 +1291,7 @@ function verifyProfileSwitchReply(reply, n) {
 }
 
 
-const __exports = { KNOWN_CANDIDATES, VERIFIED_WIRED, parseHexId, formatHexId, describeDevice, assertWriteAllowed, UnverifiedWriteError, writes, buildDeviceInfoRequest, parseDeviceInfoReply, toHex, READ_BLOCKS, READ_CMD_ALLOWLIST, buildReadRequest, planBlockRead, parseReadReply, parseEffect, parseKeymap, parseColorTable, parseMacroTable, EFFECT_WRITE_CMD, EFFECT_RANGES, buildEffectBytes, buildEffectWriteRequest, verifyEffectEcho, compareEffectReadback, describeEffect, WRITE_BLOCKS, WRITE_CMD_ALLOWLIST, buildWriteRequest, planBlockWrite, verifyWriteEcho, diffSlots, compareKeymapReadback, compareTableReadback, ASSIGNMENTS, MODIFIER_BITS, withModifiers, describeEntry, PROTECTED_SLOTS, assertKeymapWriteSafe, buildColorTable, parseColorTableFull, buildClockBytes, EFFECT_NAMES, makeProfile, parseProfile, PROFILE_BLOCKS, DONGLE_CANDIDATES, buildScreenImage, buildScreenPackets, prepareScreenFrames, rgbToRgb565le, frameBlackFraction, buildCalibrationFrame, DONGLE_PROBE_VARIANTS, buildDongleProbeRequest, parseDongleProbeReply, DONGLE_PAYLOAD, DONGLE_MAX_DATA, buildDongleReadRequest, planDongleBlockRead, parseDongleReadReply, buildDongleEffectWriteRequest, verifyDongleEffectEcho, TRANSPORTS, transportSpec, assertTransportWriteAllowed, buildTransportReadRequest, planTransportBlockRead, parseTransportReadReply, buildTransportWriteRequest, planTransportBlockWrite, verifyTransportWriteEcho, planChunkAddrs, assertWriteSize, LIGHT_BOX_BLOCKS, parseLightBox, buildLightBoxBytes, describeLightBox, MACRO_TABLE_BYTES, MACRO_EDITOR_MAX_IMAGE, MACRO_FLAG, parseMacroImage, buildMacroImage, compareMacroReadback, textToMacroEvents, describeMacroEvents, DIRECTION_LABELS, directionLabels, SYSTEM_OPTION_FIELDS, REPORT_RATES, parseSystemOptions, buildSystemOptionsBytes, describeSystemOptions, buildProfileSwitchRequest, verifyProfileSwitchReply };
+const __exports = { KNOWN_CANDIDATES, VERIFIED_WIRED, parseHexId, formatHexId, describeDevice, assertWriteAllowed, UnverifiedWriteError, writes, buildDeviceInfoRequest, parseDeviceInfoReply, toHex, READ_BLOCKS, READ_CMD_ALLOWLIST, buildReadRequest, planBlockRead, parseReadReply, parseEffect, parseKeymap, parseColorTable, parseMacroTable, EFFECT_WRITE_CMD, EFFECT_RANGES, buildEffectBytes, buildEffectWriteRequest, verifyEffectEcho, compareEffectReadback, describeEffect, WRITE_BLOCKS, WRITE_CMD_ALLOWLIST, buildWriteRequest, planBlockWrite, verifyWriteEcho, diffSlots, compareKeymapReadback, compareTableReadback, ASSIGNMENTS, MODIFIER_BITS, withModifiers, describeEntry, PROTECTED_SLOTS, assertKeymapWriteSafe, PROBE_NON_NUMPAD_USAGES, PROBE_MAX_CANDIDATES, isProbeUsage, selectProbeCandidates, buildProbeKeymap, formatProbeResult, buildColorTable, parseColorTableFull, buildClockBytes, EFFECT_NAMES, makeProfile, parseProfile, PROFILE_BLOCKS, DONGLE_CANDIDATES, buildScreenImage, buildScreenPackets, prepareScreenFrames, rgbToRgb565le, frameBlackFraction, buildCalibrationFrame, DONGLE_PROBE_VARIANTS, buildDongleProbeRequest, parseDongleProbeReply, DONGLE_PAYLOAD, DONGLE_MAX_DATA, buildDongleReadRequest, planDongleBlockRead, parseDongleReadReply, buildDongleEffectWriteRequest, verifyDongleEffectEcho, TRANSPORTS, transportSpec, assertTransportWriteAllowed, buildTransportReadRequest, planTransportBlockRead, parseTransportReadReply, buildTransportWriteRequest, planTransportBlockWrite, verifyTransportWriteEcho, planChunkAddrs, assertWriteSize, MACRO_TABLE_BYTES, MACRO_EDITOR_MAX_IMAGE, MACRO_FLAG, parseMacroImage, buildMacroImage, compareMacroReadback, textToMacroEvents, describeMacroEvents, KEY_CODE_TO_HID, keyCodeToHidUsage, recordedToMacroEvents, DIRECTION_LABELS, directionLabels, SYSTEM_OPTION_FIELDS, REPORT_RATES, parseSystemOptions, buildSystemOptionsBytes, describeSystemOptions, buildProfileSwitchRequest, verifyProfileSwitchReply };
 
 if (typeof module !== 'undefined' && module.exports) module.exports = __exports;
 if (typeof window !== 'undefined') window.AK820Protocol = __exports;

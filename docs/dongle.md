@@ -3,7 +3,7 @@
 The official web driver does not configure over the 2.4GHz dongle. Making
 this app work over the dongle is a differentiator, researched 2026-12-19.
 
-## Enumerated on the author's unit
+## Enumerated on the test unit
 - Product: **"HS USB Dongle"**, VID `0C45`, PID **`FEFC`**
 - Vendor collections: `FF70:0071` (input+output report 0) and
   `FF80:0001` (input+output report 0), plus standard
@@ -39,7 +39,7 @@ this app work over the dongle is a differentiator, researched 2026-12-19.
 - **Confirmation-gated read-only probe**: one 32-byte `AA 10` request on
   FF80, one retry, strict `55 10` + battery validation, full raw logging.
 - All config writes over dongle **disabled** until (a) the read probe
-  succeeds on the author's unit and (b) write forwarding/chunking is
+  succeeds on the test unit and (b) write forwarding/chunking is
   proven by a vendor capture or a reversible gated test.
 
 ## What to run / send back
@@ -86,7 +86,7 @@ Send errors (descriptor size mismatch) are logged and skipped.
 ## Probe v2 result (2026-12-19) — AA forwarding PROVEN
 `Dongle probe OK (ff80-32-documented): battery 37% · link byte 2.`
 The documented 32-byte `AA 10 00...` request on FF80:0001 returned a
-valid `55 10` reply on the author's unit. Wired IDs/firmware read
+valid `55 10` reply on the test unit. Wired IDs/firmware read
 `0000` in the truncated reply, so identity fields over dongle are not
 trusted; battery (byte 25) and link (byte 24, 2 = receiver) match the
 wired layout. This proves the receiver forwards at least AA command
@@ -94,7 +94,7 @@ wired layout. This proves the receiver forwards at least AA command
 
 ## Does FF80 forward other AA commands? Evidence vs inference (v1.1 research)
 - **Documented/proven:** only `AA 10` device-info (BatteryHub/HaloBattery
-  source + author's unit). No credible source documents reads
+  source + test unit). No credible source documents reads
   13/12/16/14 or any write over FEFC/FF80. OpenKey has no FEFC adapter
   (its sonix-dongle is the older FDFD/FF60 generation, different
   framing + checksum; never sent here). Keymotion AA docs describe the
@@ -130,7 +130,7 @@ wired layout. This proves the receiver forwards at least AA command
   read/write forwarding is **pending the author's v1.1 test**.
 
 ## Config reads + write result (2026-12-19) — dongle config PROVEN
-The v1.1 test on the author's unit succeeded end to end:
+The v1.1 test on the test unit succeeded end to end:
 - **Config reads over FF80 matched wired exactly:** lighting effect
   mode 11, rainbow on, brightness 6, speed 3; base keymap 98/128
   non-zero slots; Fn keymap 98/128. Battery 36-37%, link byte 2.

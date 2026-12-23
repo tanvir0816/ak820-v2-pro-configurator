@@ -364,10 +364,11 @@ test('v1.2 per-transport gating: config writes both, screen wired-only', () => {
     assert.strictEqual(p.assertTransportWriteAllowed(cmd, 'wired'), true);
     assert.strictEqual(p.assertTransportWriteAllowed(cmd, 'dongle'), true);
   }
-  // experimental light-box/side-light: wired only
+  // light-box/side-light writes removed in v2.0 (firmware rejects them):
+  // refused on BOTH transports, not merely wired-only.
   for (const cmd of [0x2b, 0x2d]) {
-    assert.strictEqual(p.assertTransportWriteAllowed(cmd, 'wired'), true);
-    assert.throws(() => p.assertTransportWriteAllowed(cmd, 'dongle'), /wired-only/);
+    assert.throws(() => p.assertTransportWriteAllowed(cmd, 'wired'), /allowlist/);
+    assert.throws(() => p.assertTransportWriteAllowed(cmd, 'dongle'), /allowlist/);
   }
   assert.strictEqual(p.assertTransportWriteAllowed(0x50, 'wired'), true);
   assert.throws(() => p.assertTransportWriteAllowed(0x50, 'dongle'), /wired-only.*FF67/);

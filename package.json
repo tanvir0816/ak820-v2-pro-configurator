@@ -33,7 +33,7 @@
       ]
     }
   },
-  "description": "AK820 Configurator \u2014 offline desktop configurator for the Ajazz AK820 V2 Pro keyboard (Electron + WebHID, Sonix AA/55 protocol). Unofficial.",
+  "description": "AK820 Configurator \u2014 offline desktop keyboard configurator (Electron + WebHID, Sonix AA/55 protocol). Universal-configurator foundation: profile registry, AK820 V2 Pro profile #1. Unofficial.",
   "devDependencies": {
     "electron": "^33.0.0",
     "electron-builder": "^25.1.8"
@@ -46,7 +46,7 @@
     "url": "https://github.com/tanvir0816/ak820-v2-pro-configurator.git"
   },
   "scripts": {
-    "check": "node --check src/main.js && node --check src/session-wire.js && node --check src/preload.js && node --check src/protocol.js && node --check src/designs.js && node --check renderer/app.js && node --check renderer/layout.js && node --test",
+    "check": "node --check src/main.js && node --check src/session-wire.js && node --check src/tray-policy.js && node --check src/preload.js && node --check src/protocol.js && node --check src/designs.js && node --check src/registry.js && node --check renderer/app.js && node --check renderer/layout.js && node --test",
     "dist": "electron-builder --win nsis portable",
     "dist:installer": "electron-builder --win nsis",
     "dist:portable": "electron-builder --win portable",
@@ -54,5 +54,5 @@
     "start": "electron .",
     "test": "node --test"
   },
-  "version": "1.5.0"
+  "version": "3.0.0"
 }

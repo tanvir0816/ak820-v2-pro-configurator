@@ -1,6 +1,6 @@
 # Light bar (front/side ambient strip)
 
-## Hardware findings — 2026-12-23 (author's AK820 V2 Pro)
+## Hardware findings — 2026-12-23 (the test AK820 V2 Pro)
 
 Tested on the keyboard itself:
 
@@ -76,7 +76,7 @@ progress bar + plain-language prompt):
    against nothing); the wizard continues.
 5. Repeat to 7 captures (full cycle incl. off). The wizard
    auto-detects the byte that moved on every step and shows a
-   plain-language verdict; **Copy result for Thor** copies a compact
+   plain-language verdict; **Copy result** copies a compact
    summary (changed blocks in detail, unchanged blocks as
    name+length+hash, missing blocks named). If no byte moves in any
    block, the verdict says the bar state is not exposed via
@@ -170,3 +170,67 @@ bytes from a fresh read, and warns about disconnect — mode values
 remain undocumented (tentative sibling side-light list: 1 Streamer,
 2 Static, 3 Breathing, 4 Spectrum, 5 Off, 6 Dynamic, 7 Chain
 Reaction). NOT hardware-tested yet.
+
+
+## Final conclusion — 2026-12-24 (round 4 + experimental writes)
+
+Round 4 ran on the test unit (wired, 7 Fn+Enter steps, 12 blocks):
+light-box `0x1B` and side-light `0x1D` both read **all-zero** with
+identical hashes and never changed; the only byte that moved in any
+block was the battery percentage. With explicit approval, the
+experimental writes were then tried one at a time: light-box `0x2B`
+mode 1 and mode 5 (brightness 3) → **echo mismatch at addr 0**, write
+gate closed, bar unchanged, no disconnect; side-light `0x2D` mode 5
+→ bar still lit. **This firmware does not implement host light-bar
+control.** The official driver's light-box tab disconnecting the
+keyboard is consistent with it sending the same unimplemented
+command (possibly via a wrong profile for PID 80B1).
+
+v2.0 therefore **removed** the calibration/listen wizards and the
+experimental write UI and code: `0x2B`/`0x2D` are no longer on the
+write allowlist and `0x1B`/`0x1D` are no longer read, so no light-bar
+write can be built or sent. The bar remains **Fn+Enter only**
+(including off). Do not retry the writes.
+
+## Can software simulate Fn+Enter? (investigated 2026-12-24)
+
+Short answer: **no known way, and no documented candidate code.**
+
+- **Host-side keystroke injection cannot work.** Fn is handled inside
+  the keyboard firmware and is never reported to the host as a key;
+  the host only sees the already-translated result. Injecting
+  "Fn+Enter" from the PC (SendInput, HID reports to the OS, etc.)
+  produces at most an Enter keystroke in the OS — the keyboard
+  firmware never sees it, so its internal light-bar handler cannot
+  trigger. Round 3 also proved the keyboard sends no input report at
+  all when Fn+Enter cycles the bar.
+- **Keymap internal-function codes:** the AA keymap entry pages known
+  to this project are 0x00 factory/empty, 0x01 mouse, 0x02 keyboard,
+  0x03 consumer, 0x05 vendor, 0x06 macro, 0x07 combination and 0x0D
+  firmware-function. The factory Fn layer contains 25 page-0x0D
+  entries — these are how Fn-combos (lighting cycle, brightness,
+  Win-lock, and presumably the light-bar cycle on Enter) are
+  implemented internally. **However**, the individual page-0x0D
+  function codes are undocumented in every source this project has
+  (OpenKey sonix-aa55, Keymotion AA, vendor-bundle tables): no table
+  maps a code to "light-bar cycle", and the raw factory-Fn dump
+  values were not retained in a form that identifies which slot/code
+  is Enter's. This app also deliberately refuses to introduce
+  page-0x0D/0x05/0x07 entries (`assertKeymapWriteSafe`), because
+  guessing one could bind a key to reset/bootloader-class functions.
+- **Macros cannot invoke it either:** macro events are keyboard
+  usages, consumer usages, mouse buttons and delays only — there is
+  no Fn usage and no internal-function event type in the documented
+  macro format.
+- **No AA command simulates a keypress/function** in the documented
+  command set: commands read/write config blocks, stream live LED
+  frames (0x32), set the clock (0x34) or upload screen images (0x50).
+  None injects a matrix key event into the firmware.
+
+Candidate for a future gated test **only if** new documentation
+surfaces: if a source ever maps page-0x0D codes, or a read-only dump
+of the factory Fn layer (`0x1C`) is captured and the Enter slot's
+entry identified by position, binding that exact entry to a spare
+key could be tested behind the usual gates with explicit approval.
+Until then: no guessed write, Fn+Enter on the keyboard is the
+control.

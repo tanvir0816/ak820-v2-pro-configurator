@@ -8,6 +8,7 @@ function fakeSession() {
   const ses = new EventEmitter();
   ses.setPermissionCheckHandler = (fn) => { ses._permCheck = fn; };
   ses.setDevicePermissionHandler = (fn) => { ses._devPerm = fn; };
+  ses.setDisplayMediaRequestHandler = (fn) => { ses._displayMedia = fn; };
   return ses;
 }
 
@@ -44,11 +45,30 @@ test('select-hid-device with empty list calls back once with undefined', () => {
   assert.equal(chosen, undefined);
 });
 
-test('permission handlers allow only hid', () => {
+test('permission handlers allow hid + media (musical rhythm audio), nothing else', () => {
   const ses = fakeSession();
   wireSession(ses);
   assert.equal(ses._permCheck(null, 'hid'), true);
-  assert.equal(ses._permCheck(null, 'media'), false);
+  assert.equal(ses._permCheck(null, 'media'), true);
+  assert.equal(ses._permCheck(null, 'geolocation'), false);
   assert.equal(ses._devPerm({ deviceType: 'hid' }), true);
   assert.equal(ses._devPerm({ deviceType: 'serial' }), false);
+});
+
+test('display-media handler answers primary screen + loopback audio (system audio, no mic)', async () => {
+  const ses = fakeSession();
+  wireSession(ses, { getDisplaySources: async () => [
+    { id: 'window:1:0' }, { id: 'screen:0:0' }] });
+  const got = await new Promise((resolve) => ses._displayMedia({}, resolve));
+  assert.equal(got.video.id, 'screen:0:0');
+  assert.equal(got.audio, 'loopback');
+});
+
+test('display-media handler fails closed when no source / capture throws', async () => {
+  const ses = fakeSession();
+  wireSession(ses, { getDisplaySources: async () => [] });
+  assert.deepEqual(await new Promise((r) => ses._displayMedia({}, r)), {});
+  const ses2 = fakeSession();
+  wireSession(ses2, { getDisplaySources: async () => { throw new Error('nope'); } });
+  assert.deepEqual(await new Promise((r) => ses2._displayMedia({}, r)), {});
 });

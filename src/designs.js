@@ -1,9 +1,8 @@
 'use strict';
 /**
- * Pure helpers for the Per-key Design Studio + light-bar calibration
- * (v1.3.0). No DOM, no HID, no writes: preset generation from layout
- * geometry, design (de)serialisation for localStorage, and byte diffs
- * for the read-only light-bar calibration captures. Unit-tested in
+ * Pure helpers for the Per-key Design Studio (v1.3.0). No DOM, no HID,
+ * no writes: preset generation from layout geometry and design
+ * (de)serialisation for localStorage. Unit-tested in
  * test/designs.test.js; loaded in the renderer as window.AK820Designs.
  */
 
@@ -55,7 +54,7 @@ const PRESETS = [
       const x = ((key.cx / board.width) * 2 - 1) * 1.5;
       const y = (1 - (key.cy / board.height) * 2) * 1.1 + 0.2;
       const v = Math.pow(x * x + y * y - 1, 3) - x * x * y * y * y;
-      return v <= 0 ? [0xff, 0x2e, 0x63] : [0x14, 0x16, 0x1f];
+      return v <= 0 ? [0xff, 0x2e, 0x63] : [0, 0, 0];
     },
   },
   {
@@ -76,7 +75,7 @@ const PRESETS = [
   {
     id: 'checkerboard', name: 'Checkerboard',
     color(key) {
-      return (key.row + key.col) % 2 === 0 ? [0x00, 0xe6, 0xa0] : [0x14, 0x16, 0x1f];
+      return (key.row + key.col) % 2 === 0 ? [0x00, 0xe6, 0xa0] : [0, 0, 0];
     },
   },
   {
@@ -88,7 +87,7 @@ const PRESETS = [
     color(key) {
       if (['W', 'A', 'S', 'D'].includes(key.label)) return [0xff, 0x6b, 0x35];
       if (['1', '2', '3', '4', '5', '6', '7', 'Esc'].includes(key.label)) return [0xff, 0xff, 0xff];
-      return [0x0a, 0x0c, 0x12];
+      return [0, 0, 0];
     },
   },
   {
@@ -97,7 +96,7 @@ const PRESETS = [
       if (['Q', 'W', 'E', 'R', 'D', 'F', 'B'].includes(key.label)) return [0x00, 0xc8, 0xff];
       if (['G', 'V', 'Ctrl', 'Alt', 'Tab', 'Space', '1', '2', '3', '4', '5', 'Esc'].includes(key.label))
         return [0xff, 0xff, 0xff];
-      return [0x0a, 0x0c, 0x12];
+      return [0, 0, 0];
     },
   },
   {
@@ -106,7 +105,7 @@ const PRESETS = [
       if (/^[A-Z]$/.test(key.label)) return [0xff, 0xff, 0xff];
       if (['[', ']', ';', "'", ',', '.', '/', 'Space', 'Enter', 'Bksp'].includes(key.label))
         return [0x00, 0xe6, 0xa0];
-      return [0x0a, 0x0c, 0x12];
+      return [0, 0, 0];
     },
   },
   {
@@ -116,7 +115,7 @@ const PRESETS = [
       if (['↑', '←', '↓', '→'].includes(key.label)) return [0x00, 0xc8, 0xff];
       if (key.label === 'Esc') return [0xff, 0xbe, 0x3c];
       if (key.label === 'Space') return [0x7c, 0x4d, 0xff];
-      return [0x1c, 0x20, 0x2e];
+      return [0, 0, 0];
     },
   },
 ];
@@ -164,7 +163,7 @@ function parseDesign(obj) {
     createdAt: obj.createdAt || null, colors };
 }
 
-// ---------- byte diffs (light-bar calibration) ----------
+// ---------- byte diffs ----------
 function diffBytes(before, after) {
   const a = Array.from(before || []), b = Array.from(after || []);
   const diffs = [];
@@ -173,211 +172,15 @@ function diffBytes(before, after) {
   }
   return diffs;
 }
-/** before/after: { blockName: bytes }. Returns flat diffs with block set,
- * in the key order of `before` (then any after-only blocks). A block
- * missing on either side (read failed mid-capture) is skipped entirely —
- * diffing against nothing would report every byte as changed. */
-function diffNamedBlocks(before, after) {
-  const out = [];
-  const names = [...Object.keys(before || {}),
-    ...Object.keys(after || {}).filter((b) => !(b in (before || {})))];
-  for (const block of names) {
-    const b = (before || {})[block], a = (after || {})[block];
-    if (b === null || b === undefined || a === null || a === undefined) continue;
-    for (const d of diffBytes(b, a))
-      out.push({ block, offset: d.offset, before: d.before, after: d.after });
-  }
-  return out;
-}
-/** Short stable fingerprint of a block (FNV-1a 32-bit, 8 hex chars).
- * Accepts bytes or a spaced hex string, so unchanged blocks can be
- * listed by name+length+hash in the copyable calibration text instead
- * of dumping kilobytes of identical hex. */
-function blockHash(data) {
-  let bytes;
-  if (typeof data === 'string') {
-    bytes = data.trim() ? data.trim().split(/\s+/).map((h) => parseInt(h, 16)) : [];
-  } else bytes = Array.from(data || []);
-  let h = 0x811c9dc5;
-  for (const v of bytes) { h ^= v & 0xff; h = Math.imul(h, 0x01000193) >>> 0; }
-  return h.toString(16).toUpperCase().padStart(8, '0');
-}
-function hexByteLength(hexText) {
-  if (typeof hexText !== 'string' || !hexText.trim()) return 0;
-  return hexText.trim().split(/\s+/).length;
-}
-const byteHex = (v) => v === null || v === undefined ? '--'
-  : v.toString(16).toUpperCase().padStart(2, '0');
-function formatDiffs(diffs) {
-  if (!diffs.length) return 'no bytes changed';
-  return diffs.map((d) => d.block + '[' + d.offset + '] ' +
-    byteHex(d.before) + ' -> ' + byteHex(d.after) +
-    ' (' + (d.before ?? '?') + ' -> ' + (d.after ?? '?') + ')').join('\n');
-}
-/** Plain-text calibration summary the user can paste back for analysis.
- * captures: [{ at, link, blockMeta: [{name, cmd, size}],
- * baseline: {block: hex|null}, after: {block: hex|null},
- * missing: {baseline: [name], after: [name]}, diffs: [...] }]
- * as persisted by the renderer. Round 2 captures every documented read
- * block (~3 KB/step), so only changed blocks are shown in detail;
- * unchanged blocks are one line each (name, length, hash) and missing
- * blocks are named. Small changed blocks (<=64B) keep full hex. */
-function formatCalibration(captures) {
-  const list = captures || [];
-  const meta = (list.find((c) => Array.isArray(c.blockMeta) && c.blockMeta.length) || {}).blockMeta;
-  const lines = ['AK820 light-bar calibration (read-only captures)',
-    'Each step: baseline read -> Fn+Enter pressed once on the keyboard -> re-read.'];
-  if (meta) lines.push('Blocks: ' + meta.map((b) =>
-    b.name + ' = AA read 0x' + b.cmd.toString(16).toUpperCase().padStart(2, '0') +
-    ' (' + b.size + 'B)').join(', ') + '.');
-  else lines.push('Blocks: system-options = AA read 0x11 (56B), lighting-effect = AA read 0x13 (16B).');
-  list.forEach((c, i) => {
-    lines.push('', 'Step ' + (i + 1) + ' · ' + (c.at || '') + ' · link: ' + (c.link || '?'));
-    lines.push('Changed: ' + formatDiffs(c.diffs || []).replace(/\n/g, '\n  '));
-    const changed = new Set((c.diffs || []).map((d) => d.block));
-    const names = meta ? meta.map((b) => b.name)
-      : [...new Set([...Object.keys(c.baseline || {}), ...Object.keys(c.after || {})])];
-    const unchanged = [];
-    for (const block of names) {
-      const before = (c.baseline || {})[block], after = (c.after || {})[block];
-      if (before === null || before === undefined || after === null || after === undefined) {
-        const side = (before === null || before === undefined) &&
-          (after === null || after === undefined) ? 'baseline+after'
-          : (before === null || before === undefined) ? 'baseline' : 'after';
-        lines.push(block + ': MISSING (' + side + ' read failed — not diffed)');
-      } else if (changed.has(block)) {
-        const len = hexByteLength(after);
-        if (len <= 64) {
-          lines.push(block + ' before: ' + before);
-          lines.push(block + ' after:  ' + after);
-        } else {
-          lines.push(block + ': changed (' + len + 'B, hash ' +
-            blockHash(before) + ' -> ' + blockHash(after) + '; byte diffs above)');
-        }
-      } else {
-        unchanged.push(block + ' (' + hexByteLength(after) + 'B, #' + blockHash(after) + ')');
-      }
-    }
-    if (unchanged.length) lines.push('Unchanged: ' + unchanged.join(', '));
-  });
-  if (!list.length) lines.push('', '(no captures yet)');
-  return lines.join('\n');
-}
-
-/** Analyse calibration captures: which byte(s) move on (nearly) every
- * Fn+Enter step? Returns { steps, candidates: [{block, offset, changes,
- * values: [v0, v1, ...]}], blocksExamined, missingBlocks, verdict } —
- * verdict is plain language for UI. Round 2 captures every documented
- * read block, so "nothing moved" now means the bar state is not exposed
- * via documented AA reads at all. */
-function analyzeCalibration(captures) {
-  const list = captures || [];
-  const byByte = new Map();
-  const examined = new Set();
-  const missing = new Set();
-  list.forEach((c) => {
-    for (const b of Object.keys(c.baseline || {})) examined.add(b);
-    for (const b of Object.keys(c.after || {})) examined.add(b);
-    for (const side of ['baseline', 'after'])
-      for (const b of ((c.missing || {})[side] || [])) missing.add(b);
-    for (const d of c.diffs || []) {
-      const key = d.block + '[' + d.offset + ']';
-      if (!byByte.has(key)) byByte.set(key, { block: d.block, offset: d.offset, changes: 0, values: [d.before] });
-      const e = byByte.get(key);
-      e.changes++; e.values.push(d.after);
-    }
-  });
-  const candidates = [...byByte.values()].sort((a, b) => b.changes - a.changes);
-  const allBlocks = examined.size > 2;
-  let verdict;
-  if (!list.length) verdict = 'No captures yet. Start with Capture baseline.';
-  else if (!candidates.length) verdict = 'No byte changed in ' +
-    (allBlocks ? 'any documented read block (' + [...examined].join(', ') + ')'
-      : 'system-options or lighting-effect') +
-    ' across ' + list.length + ' step(s) — the light-bar state is not exposed ' +
-    (allBlocks ? 'via documented AA reads. ' : 'in these two blocks. ') +
-    'First confirm the bar visibly changed on every Fn+Enter press; if it did, ' +
-    'Copy the result and send it to Thor — the next step is a passive ' +
-    'input-report listen during Fn+Enter / capturing official-driver traffic.';
-  else if (candidates.length > 8) {
-    const perBlock = {};
-    for (const c of candidates) perBlock[c.block] = (perBlock[c.block] || 0) + 1;
-    verdict = candidates.length + ' different bytes moved (' +
-      Object.entries(perBlock).map(([b, n]) => b + ': ' + n).join(', ') +
-      ') — that is mostly noise (e.g. animated live-colors or battery in ' +
-      'device-info), not a single mode byte. Copy the result and send it to Thor.';
-  } else {
-    const top = candidates[0];
-    const seq = top.values.map((v) => (v === null || v === undefined ? '?' : v)).join(' → ');
-    verdict = (top.changes === list.length && candidates.length === 1
-      ? 'Found it: ' + top.block + ' byte ' + top.offset + ' changed on every step (' + seq + '). ' +
-        'That is almost certainly the light-bar mode byte. Copy the result and send it to Thor to enable app control.'
-      : 'Most likely candidate: ' + top.block + ' byte ' + top.offset + ' changed on ' +
-        top.changes + '/' + list.length + ' step(s) (' + seq + ')' +
-        (candidates.length > 1 ? '; ' + (candidates.length - 1) + ' other byte(s) also moved.' : '.') +
-        ' A few more captures will pin it down — then Copy and send to Thor.');
-  }
-  if (list.length && missing.size)
-    verdict += ' Note: ' + [...missing].join(', ') +
-      ' failed to read on at least one step and was not diffed there.';
-  return { steps: list.length, candidates, blocksExamined: [...examined],
-    missingBlocks: [...missing], verdict };
-}
-
-/** Round-3 passive listen: does the firmware emit a vendor input report
- * when Fn+Enter cycles the bar? steps: [{ at, link, windowMs,
- * reports: [{ offsetMs, reportId, hex }] }]. Pure formatting/analysis. */
-function analyzeListen(steps) {
-  const list = steps || [];
-  const distinct = new Map();
-  let total = 0;
-  list.forEach((s, i) => {
-    for (const r of s.reports || []) {
-      total++;
-      const key = r.reportId + ':' + r.hex;
-      if (!distinct.has(key)) distinct.set(key, { reportId: r.reportId, hex: r.hex, steps: [] });
-      const e = distinct.get(key);
-      if (!e.steps.includes(i + 1)) e.steps.push(i + 1);
-    }
-  });
-  let verdict;
-  if (!list.length) verdict = 'No listen captures yet.';
-  else if (!total) verdict = 'No input reports arrived on the command device during ' +
-    list.length + ' Fn+Enter press(es) — the firmware does not announce bar ' +
-    'changes to the host. Combined with rounds 1–2 (no read block moves), the ' +
-    'bar looks firmware-internal: Fn+Enter only, per current evidence.';
-  else verdict = total + ' input report(s) captured across ' + list.length +
-    ' step(s), ' + distinct.size + ' distinct. Copy the result and send it to ' +
-    'Thor — a report that changes per step could carry the bar mode.';
-  return { steps: list.length, totalReports: total,
-    distinct: [...distinct.values()], verdict };
-}
-function formatListenCaptures(steps) {
-  const list = steps || [];
-  const lines = ['AK820 light-bar passive listen (read-only, round 3)',
-    'Each step: listening window opened -> Fn+Enter pressed once -> ' +
-    'every input report on the command device recorded. Nothing was sent.'];
-  list.forEach((s, i) => {
-    lines.push('', 'Step ' + (i + 1) + ' · ' + (s.at || '') + ' · link: ' +
-      (s.link || '?') + ' · window ' + (s.windowMs || '?') + 'ms');
-    const reports = s.reports || [];
-    if (!reports.length) lines.push('Reports: none');
-    for (const r of reports)
-      lines.push('  +' + r.offsetMs + 'ms reportId=' + r.reportId + ' ' + r.hex);
-  });
-  if (!list.length) lines.push('', '(no captures yet)');
-  lines.push('', 'Verdict: ' + analyzeListen(list).verdict);
-  return lines.join('\n');
-}
-
 // NOTE: not named __exports — protocol.js already declares that in the
 // shared browser global scope, and a duplicate const kills this whole
-// script (preset dropdown stayed empty on the author's PC, 2026-12-23).
+// script (preset dropdown stayed empty on the the test PC, 2026-12-23).
 /** Musical-rhythm frame: levels[0..1] per column band -> {slot:[r,g,b]}
  * using key geometry (cx across board, row from bottom). Pure; the
  * renderer streams these via live-frame cmd 0x32 (RAM only). */
 function spectrumColors(keys, slotFor, levels, boardWidth) {
   const out = {};
+  const silent = Math.max(0, ...levels.map(clamp01)) <= musicSilenceThreshold(5);
   const bands = Math.max(1, levels.length);
   for (const key of keys) {
     if (key.kind !== 'key') continue;
@@ -385,15 +188,187 @@ function spectrumColors(keys, slotFor, levels, boardWidth) {
     const level = Math.max(0, Math.min(1, levels[band] || 0));
     const heightFrac = 1 - key.row / 6; // row 5 (bottom) = 1/6, row 0 = 1
     const lit = level >= heightFrac - 1 / 6;
-    out[slotFor(key)] = lit
+    out[slotFor(key)] = silent ? [0, 0, 0] : lit
       ? hslToRgb(210 - level * 210, 1, 0.35 + level * 0.25)
       : [0x08, 0x0a, 0x12];
   }
   return out;
 }
+const MUSIC_EFFECTS = [
+  { id: 'dance-to-the-beat', name: 'Dance to the Beat' },
+  { id: 'dual-heart-dance', name: 'Dual Heart Dance' },
+  { id: 'dust-glow-spiral', name: 'Dust Glow Spiral' },
+  { id: 'dormant-volcano', name: 'Dormant Volcano' },
+  { id: 'light-arrow-piercing', name: 'Light Arrow Piercing' },
+  { id: 'light-cocoon-resonance', name: 'Light Cocoon Resonance' },
+  { id: 'tuning-fork-vibration', name: 'Tuning Fork Vibration' },
+  { id: 'firefly-trail', name: 'Firefly Trail' },
+  { id: 'curvature-legacy-track', name: 'Curvature Legacy Track' },
+  { id: 'row-wave-rhythm', name: 'Row Wave Rhythm' },
+  { id: 'curvature-frequency-steps', name: 'Curvature Frequency Steps' },
+  { id: 'screen-light-linkage', name: 'Screen light linkage' },
+];
+// Pre-2.8.0 effect ids map onto the closest new pattern so a saved
+// choice keeps working.
+const MUSIC_EFFECT_ALIASES = { spectrum: 'dance-to-the-beat', wave: 'row-wave-rhythm',
+  pulse: 'tuning-fork-vibration', ripple: 'light-cocoon-resonance',
+  columns: 'curvature-frequency-steps' };
+function clamp01(v) { return Math.max(0, Math.min(1, v || 0)); }
+function heartField(x, y) {
+  // Implicit heart curve, y up; <=0 inside.
+  return Math.pow(x * x + y * y - 1, 3) - x * x * y * y * y;
+}
+function hash01(n) { const v = Math.sin(n * 127.1 + 311.7) * 43758.5453; return v - Math.floor(v); }
+
+/** Silence gate for Musical Rhythm. Sensitivity 1..10 (slider):
+ * higher sensitivity = lower threshold, so quieter audio still
+ * lights the keys; lower sensitivity ignores more background noise.
+ * Levels are the renderer's gain-scaled 0..1 band levels. */
+function musicSilenceThreshold(sensitivity) {
+  const s = Math.max(1, Math.min(10, Number(sensitivity) || 5));
+  return 0.12 * Math.pow(0.85, s - 1); // s=1: .120, s=5: .062, s=10: .028
+}
+/** 0 when silent (all keys off), rising smoothly to 1 as audio gets
+ * clearly above the noise floor — so frames fade to black instead
+ * of holding an idle animation. opts.demo bypasses (simulated). */
+function musicGateFactor(levels, sensitivity, opts) {
+  if (opts && (opts.demo || opts.simulated)) return 1;
+  const lv = (levels || []).map(clamp01);
+  if (!lv.length) return 0;
+  const peak = Math.max(...lv);
+  const energy = lv.reduce((a, v) => a + v, 0) / lv.length;
+  const metric = Math.max(peak, energy * 1.5);
+  const thr = musicSilenceThreshold(sensitivity);
+  const x = clamp01((metric - thr) / 0.18);
+  return x * x * (3 - 2 * x); // smoothstep fade
+}
+/** Attack instantly, release by decaying toward the new target, so
+ * beat/level smoothing falls to zero in silence instead of holding.
+ * Snaps tiny values to exactly 0. */
+function decayMusicLevels(prev, target, decay) {
+  const d = decay == null ? 0.7 : Math.max(0, Math.min(0.95, decay));
+  return (target || []).map((v, i) => {
+    const t = clamp01(v);
+    const held = clamp01(prev && prev[i]) * d;
+    const out = Math.max(t, held);
+    return out < 0.002 ? 0 : out;
+  });
+}
+/** Musical-rhythm frame for a selectable effect. levels = 0..1 per
+ * frequency band (left=bass), t = animation clock, opts.screenColor
+ * = optional [r,g,b] average screen colour (Screen light linkage).
+ * Original patterns inspired by the official effect names. Pure;
+ * renderer streams via live-frame cmd 0x32. Unknown -> Dance. */
+function musicColors(keys, slotFor, levels, board, effect, t, opts) {
+  const b = board || { width: 15, height: 6 };
+  const bands = Math.max(1, levels.length);
+  const lv = levels.map(clamp01);
+  const energy = lv.reduce((a, v) => a + v, 0) / bands;
+  const bass = lv[0] || 0;
+  const treble = lv[bands - 1] || 0;
+  const time = t || 0;
+  // No audio -> no light: silent/low-noise frames are all black for
+  // every effect (system audio + microphone); demo bypasses via opts.
+  const gate = musicGateFactor(lv, opts && opts.sensitivity, opts);
+  const id = MUSIC_EFFECT_ALIASES[effect] || effect;
+  const out = {};
+  for (const key of keys) {
+    if (key.kind !== 'key') continue;
+    const band = Math.min(bands - 1, Math.floor((key.cx / b.width) * bands));
+    const level = lv[band] || 0;
+    const x = key.cx / b.width;               // 0..1 left->right
+    const y = key.row / Math.max(1, b.height - 1); // 0 top .. 1 bottom
+    let rgb;
+    if (id === 'dual-heart-dance') {
+      const pulse = 0.82 + bass * 0.45 + 0.06 * Math.sin(time * 4);
+      const hy = (1 - y * 2) * 1.05 + 0.18;
+      const left = heartField(((x - 0.27) / 0.24) / pulse, hy / pulse);
+      const right = heartField(((x - 0.73) / 0.24) / pulse, hy / pulse);
+      const inside = Math.min(left, right) <= 0;
+      rgb = inside
+        ? hslToRgb(335 + bass * 25, 1, 0.22 + bass * 0.38 + energy * 0.12)
+        : hslToRgb(225, 0.85, 0.03 + energy * 0.07);
+    } else if (id === 'dust-glow-spiral') {
+      const dx = (x - 0.5) * 2.2, dy = (y - 0.5) * 1.4;
+      const r = Math.hypot(dx, dy);
+      const ang = Math.atan2(dy, dx);
+      const arm = 0.5 + 0.5 * Math.sin(ang * 3 - r * 7 + time * (1.5 + energy * 3));
+      const dust = Math.pow(arm, 6) * (0.25 + level) * Math.max(0, 1 - r * 0.55);
+      rgb = hslToRgb(42 - dust * 18, 1, 0.03 + clamp01(dust) * 0.55);
+    } else if (id === 'dormant-volcano') {
+      const erupt = bass * 0.95 + energy * 0.25;
+      const cone = Math.abs(x - 0.5) * 1.5; // mountain silhouette
+      const lavaLine = 1 - cone - erupt * (1 - Math.abs(x - 0.5) * 2) * 0.75;
+      if (y >= lavaLine) rgb = hslToRgb(12 + level * 32, 1, 0.16 + level * 0.42);
+      else if (y > 0.82) rgb = hslToRgb(20, 0.9, 0.05 + bass * 0.12); // dormant base glow
+      else rgb = hslToRgb(260, 0.5, 0.02 + treble * 0.03);            // dark smoke
+    } else if (id === 'light-arrow-piercing') {
+      const phase = ((x * 1.6 - time * (0.55 + energy * 0.9)) % 1 + 1) % 1;
+      const chevron = Math.abs(phase - Math.abs(y - 0.5) * 0.55);
+      const v = Math.pow(Math.max(0, 1 - chevron * 4.5), 2) * (0.3 + level * 0.9);
+      rgb = hslToRgb(190 - v * 40, 1, 0.03 + clamp01(v) * 0.55);
+    } else if (id === 'light-cocoon-resonance') {
+      const d = Math.hypot((x - 0.5) * 1.7, (y - 0.5) * 1.15);
+      const ring = 0.5 + 0.5 * Math.sin(d * 16 - time * (2.5 + bass * 5));
+      const core = Math.max(0, 1 - d * 2.4);
+      const v = clamp01(Math.pow(ring, 3) * (0.2 + energy) * Math.max(0, 1 - d) + core * bass * 0.8);
+      rgb = hslToRgb(272 - v * 60, 1, 0.03 + v * 0.52);
+    } else if (id === 'tuning-fork-vibration') {
+      const vib = Math.sin(time * 22) * 0.012 * (0.3 + bass);
+      const prong = Math.min(Math.abs(x - (0.42 + vib)), Math.abs(x - (0.58 - vib)));
+      const stem = Math.abs(x - 0.5) + Math.max(0, 0.55 - y);
+      const d = y < 0.62 ? prong : Math.min(prong + (y - 0.62), stem * 0.7);
+      const v = Math.pow(Math.max(0, 1 - d * 16), 2) * (0.35 + bass * 0.85);
+      rgb = hslToRgb(168, 1, 0.03 + clamp01(v) * 0.52 + energy * 0.04);
+    } else if (id === 'firefly-trail') {
+      const h1 = hash01(key.row * 31 + key.col * 7 + 1);
+      const h2 = hash01(key.row * 17 + key.col * 13 + 5);
+      const twinkle = Math.pow(0.5 + 0.5 * Math.sin(time * (1.5 + h1 * 3) + h2 * 40), 8);
+      const drift = 0.5 + 0.5 * Math.sin(time * 0.7 + h1 * 20 + x * 4);
+      const v = twinkle * drift * (0.25 + level * 1.1);
+      rgb = hslToRgb(72 + h2 * 36, 1, 0.02 + clamp01(v) * 0.55);
+    } else if (id === 'curvature-legacy-track') {
+      const trackY = 0.5 + 0.34 * Math.sin(x * Math.PI * 2.2 + 0.6);
+      const head = ((time * (0.14 + energy * 0.22)) % 1.3) - 0.15;
+      const behind = head - x;
+      const trail = behind >= 0 && behind < 0.45 ? Math.pow(1 - behind / 0.45, 2) : 0;
+      const onTrack = Math.max(0, 1 - Math.abs(y - trackY) * 5);
+      const v = clamp01(onTrack * (0.12 + trail * (0.5 + bass)) + onTrack * level * 0.25);
+      rgb = hslToRgb(308 - v * 70, 1, 0.03 + v * 0.52);
+    } else if (id === 'row-wave-rhythm') {
+      const rowBand = lv[Math.min(bands - 1, Math.floor(y * bands))] || 0;
+      const wave = 0.5 + 0.5 * Math.sin(x * 9 - time * 3.2 + key.row * 1.1);
+      const v = clamp01(0.08 + wave * (0.2 + rowBand * 0.85));
+      rgb = hslToRgb((y * 300 + time * 14) % 360, 1, 0.04 + v * 0.48);
+    } else if (id === 'curvature-frequency-steps') {
+      const step = Math.min(7, Math.floor(x * 8));
+      const stepLevel = lv[Math.min(bands - 1, Math.floor(step / 8 * bands))] || 0;
+      const curve = Math.sin(step / 7 * Math.PI) * 0.18;
+      const top = 1 - clamp01(stepLevel + curve * stepLevel);
+      rgb = y >= top
+        ? hslToRgb(step * 42, 1, 0.18 + stepLevel * 0.36)
+        : [0x08, 0x0a, 0x12];
+    } else if (id === 'screen-light-linkage') {
+      const sc = opts && Array.isArray(opts.screenColor) ? opts.screenColor : null;
+      const base = sc || hslToRgb((210 - energy * 180 + time * 8) % 360, 0.9, 0.32);
+      const v = 0.35 + bass * 0.65 + level * 0.25;
+      const grad = 0.8 + 0.35 * (1 - Math.abs(x - 0.5) * 2);
+      rgb = base.map((c) => Math.max(0, Math.min(255, Math.round(c * v * grad))));
+    } else { // dance-to-the-beat (default): bouncing spectrum bars
+      const heightFrac = 1 - key.row / 6;
+      const lit = level >= heightFrac - 1 / 6;
+      rgb = lit
+        ? hslToRgb((210 - level * 210 + time * 12) % 360, 1, 0.32 + level * 0.28)
+        : hslToRgb(235, 0.8, 0.03 + bass * 0.05);
+    }
+    out[slotFor(key)] = gate <= 0 ? [0, 0, 0]
+      : gate >= 1 ? rgb
+      : rgb.map((c) => Math.round(c * gate));
+  }
+  return out;
+}
 const __designExports = { hexToRgb, rgbToHex, hslToRgb, mixRgb, PRESETS, presetById, spectrumColors,
-  buildPreset, serializeDesign, parseDesign, diffBytes, diffNamedBlocks, blockHash,
-  formatDiffs, formatCalibration, analyzeCalibration,
-  analyzeListen, formatListenCaptures };
+  MUSIC_EFFECTS, musicColors, musicSilenceThreshold, musicGateFactor, decayMusicLevels,
+  buildPreset, serializeDesign, parseDesign, diffBytes };
 if (typeof module !== 'undefined' && module.exports) module.exports = __designExports;
 if (typeof window !== 'undefined') window.AK820Designs = __designExports;

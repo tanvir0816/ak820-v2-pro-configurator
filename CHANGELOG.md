@@ -1,10 +1,392 @@
 # Changelog
 
+## 3.0.0 — 2026-12-24
+
+- **Final product release.** Full normal-mode audit of every tab
+  (Keys, Lighting, Per-key RGB, Macros, Screen, System, Profiles &
+  backup, About): leftover developer jargon, unnecessary buttons and
+  verbose copy removed or moved to Developer mode; plain statuses
+  throughout.
+- **Lighting:** "Read current" and the verbose status line are gone
+  from normal mode — the current effect auto-loads on connect and on
+  opening the tab, Apply/Restore are one click with a plain
+  "✅ Lighting applied." status. Developer mode keeps the raw read
+  and detailed status.
+- Confirm dialogs in normal mode now only guard destructive actions
+  (factory defaults, deleting a preset/profile/macro, applying a
+  profile, overwriting a preset); lighting, per-key restore, profile
+  block writes and screen upload (acknowledgement checkbox is the
+  consent) no longer pop confirms. Every write still auto-backs-up,
+  echo-checks and read-back-verifies.
+- Profiles list is plain (name + date; block list is Developer-only),
+  profile delete now confirms, About trimmed (misleading
+  always-confirm checkbox removed), Musical Rhythm/Screen copy
+  shortened.
+- App logo (default design) now shows in the sidebar and remains the
+  packaged `build/icon.png` referenced by the Windows build config.
+- README finalised for v3.0.0 (features, install/run, wired + dongle,
+  light bar Fn+Enter only, 24-hour clock firmware limit, Musical
+  Rhythm system audio + tray, Developer mode, universal profiles,
+  honest hardware-verified list).
+
+## 2.8.1 — 2026-12-24
+
+- **Musical Rhythm silence fix.** With no system audio (or a quiet
+  microphone) the effect no longer keeps animating: band levels
+  decay to zero instead of holding the last beat, and a silence
+  gate fades every effect smoothly to all-keys-off below a
+  noise-floor threshold. The Sensitivity slider moves that
+  threshold (higher = quieter audio still lights the keys, lower =
+  more background noise ignored). Lights resume instantly when
+  audio returns; the Demo pattern still animates (simulated).
+  Applies to system audio and microphone sources.
+
+## 2.8.0 — 2026-12-24
+
+- **Musical Rhythm like the official driver.** The default source is
+  now **System audio (automatic)**: wired keyboard + music playing on
+  the PC is enough, no microphone. Implemented as Electron
+  display-media loopback (main process answers `getDisplayMedia`
+  with the primary screen + `audio: 'loopback'`, no picker);
+  Microphone and Demo pattern remain alternatives, and if system
+  audio capture is unavailable the status says so plainly and
+  suggests them — it never silently switches to the microphone.
+- **Twelve effects** (original patterns inspired by the official
+  names): Dance to the Beat, Dual Heart Dance, Dust Glow Spiral,
+  Dormant Volcano, Light Arrow Piercing, Light Cocoon Resonance,
+  Tuning Fork Vibration, Firefly Trail, Curvature Legacy Track,
+  Row Wave Rhythm, Curvature Frequency Steps, Screen light linkage.
+  Screen light linkage samples the average colour of the captured
+  screen (system-audio source); on mic/demo it falls back to an
+  audio-level colour. Previous effect choices map onto the closest
+  new pattern. Streaming (cmd 0x32, wired-only) and tray
+  keep-playing are unchanged.
+
+## 2.7.1 — 2026-12-24
+
+- **Per-key RGB preset set fixed.** Selecting a preset now previews
+  it on the canvas immediately, and the button is now **Set preset
+  on keyboard**: one click loads and applies the selected built-in
+  or custom ("My presets") preset through the gated per-key write
+  (no confirm dialog in normal mode; Developer mode still confirms).
+  Previously selecting did nothing and a separate Load + top Apply
+  were needed, which read as preset set not working. Main Apply
+  per-key colours is likewise confirm-free in normal mode.
+
+## 2.7.0 — 2026-12-24
+
+- **Small fixes batch.**
+  - Keys tab: the "✅ Remap ready for this keyboard. Remap writes
+    unlocked." banner no longer shows in normal mode (it only
+    explains itself when remapping is locked; Developer mode keeps
+    the detailed slot-map status).
+  - **Musical Rhythm effects**: Spectrum bars, Wave, Beat pulse,
+    Ripple from centre and Columns, selectable in the Lighting tab
+    for microphone and demo sources (choice remembered).
+  - **Musical Rhythm keeps playing with the window closed**:
+    "Keep playing when the window is closed" (on by default) makes
+    closing the window minimise to the system tray while music is
+    streaming — tray icon reopens or Quits, background throttling
+    is off so frames don't stutter. Honest limit: fully quitting
+    the app or turning the PC off stops it; the keyboard can't
+    store Musical Rhythm by itself.
+  - Screen tab: **Cancel selection** button clears a chosen
+    image/GIF (preview, file input and info reset to the empty
+    dropzone) before upload; Upload now needs a selection.
+  - **Fonts**: Inter-first stack with native UI fallbacks (fully
+    offline, no web-font download), tighter heading tracking.
+  - **Background**: subtle original keyboard-outline watermark
+    (`renderer/keyboard-watermark.svg`) fixed behind the whole app
+    at low opacity, both themes, readability unchanged.
+- Tests 110/110.
+
+## 2.6.0 — 2026-12-24
+
+- **System tab simplified + Dark/Light theme.** Normal mode now
+  shows only **Appearance** (Dark / Light toggle for the whole app,
+  applied immediately and remembered across restarts), **return
+  rate** (polling) and **key response time**, with one Apply and a
+  plain "✅ Saved." Current values auto-load when the tab opens.
+  Win/Mac mode, knob mode, Win/Alt locks, NKRO, wakeup, raw
+  Read/Restore and the detailed status move to Developer mode. A
+  normal-mode Apply writes only the two visible fields through the
+  gated cmd 0x21 path — every other system byte is preserved
+  exactly from the fresh read. Light theme is a proper pale palette
+  (sidebar, cards, keycaps, picker, status colours), dark graphite
+  + indigo remains the default.
+- Tests 105/105.
+
+## 2.5.0 — 2026-12-24
+
+- **Macros tab simplified to 3 steps.** The macro list was hard to
+  find and the save → write → bind flow was unclear. Now: **Step 1
+  Record** (big Record/Stop, live event chips, clear empty state;
+  recording captures even if focus was in the name field), **Step 2
+  Save to keyboard** (slot + name + one button that saves AND writes
+  through the gated cmd 0x25 path, no separate Write step or confirm
+  in normal mode, plain "✅ Macro N saved to keyboard"), **Step 3
+  Bind to a key** (button jumps to the Keys picker). **Your macros**
+  list is always visible at the top, auto-read on connect and on
+  opening the tab, with per-macro Delete that writes the removal.
+  Text macros move to a small "Or type text instead" section with
+  the same Save to keyboard. Developer mode keeps raw
+  Read/Write/Restore and staging. Connect-time keymap/macro reads
+  are serialised so they cannot race.
+- Tests 101/101.
+
+## 2.4.4 — 2026-12-24
+
+- **Macro recording.** Macros were text-only; now the Macros tab
+  leads with **Record**: press any keys or combos (Ctrl+C, F5,
+  arrows, modifiers held, numpad…) and they are captured as
+  press/release events with optional recorded delays, shown in an
+  editable event list (delete/clear), saved to a slot and written
+  through the existing gated macro write (cmd 0x25), then bound
+  via Keys picker "Macro N". Text macros remain as a secondary
+  option. Encoding is the documented AA macro format already
+  verified on hardware — no new bytes.
+- Tests 101/101.
+
+## 2.4.3 — 2026-12-24
+
+- **Per-key RGB preset flow tidied.** Saved-preset rows no longer
+  have an "Apply to keyboard" button — they offer **Load onto
+  canvas** + Delete, and applying stays with the main
+  **Apply per-key colours** button. The **Rainbow fill** toolbar
+  button is removed; in its place the paint toolbar now has the
+  preset name input + **Save as preset**, and the separate
+  save card below the board is gone (the list below is just
+  "My presets"). Preset dropdown, delete, persistence, duplicate
+  overwrite confirm and empty-name refusal unchanged.
+- Tests 99/99.
+
+## 2.4.2 — 2026-12-24
+
+- **Screen tab copy trimmed.** Clock sync is now just a
+  **Sync clock** button (no explanatory paragraph or confirm dialog
+  in normal mode; Developer mode keeps the detail) and the status
+  simply reads "✅ Synced" / "❌ Sync failed". Image/GIF upload
+  hints shortened likewise.
+- Tests 98/98.
+
+## 2.4.1 — 2026-12-24
+
+- **Sidebar connection card redesigned.** Status is now a small
+  coloured dot + bold "Connected" with a muted second line
+  ("USB cable · Battery 100%" / "2.4GHz dongle · Battery N%")
+  instead of one full-green wrapping line. The profile is small
+  muted one-line text (truncates with tooltip) instead of a large
+  wrapping pill. Buttons are tidy and equal: Connect full-width,
+  Disconnect/Refresh as two equal halves, same height/radius.
+  Icon-rail mode shows dot + title only; top-bar mode lays the
+  card out in one row.
+- Tests 97/97.
+
+## 2.4.0 — 2026-12-24
+
+- **UI polish pass.** One calm palette (neutral graphite surfaces, a
+  single indigo accent; status colours are semantic only) replacing
+  the multi-accent gradients/glows. Decongested layout: wider content
+  column, larger panel/card padding and gaps, tidy panel-head
+  toolbars, Per-key controls grouped into cards, consistent type
+  scale, clearer hover/focus states, keycaps with subtle depth.
+  All features, ids, Developer/normal modes and responsive
+  breakpoints unchanged.
+- **Picker Apply on top.** The remap picker's Apply button, Cancel,
+  "X → Y" summary and search now sit in a sticky bar at the top of
+  the picker — no scrolling past the long options list to apply.
+- **Custom presets in Per-key RGB.** Paint a design, name it, and
+  **Save as preset** — it appears in the Preset dropdown under
+  “My presets”, loads onto the canvas like a built-in, and can be
+  deleted (button enabled when a custom preset is selected).
+  Empty names are refused with a status prompt; reusing a name asks
+  before overwriting. Existing saved designs keep working unchanged
+  (same `ak820.designs` storage) and now show up as presets too.
+- **Preset backgrounds fully off.** Heart (and checkerboard, WASD,
+  game sets) background keys are now pure black [0,0,0] instead of
+  dimly lit; intentional coloured backgrounds (flag, gradient,
+  rainbow) unchanged.
+- Tests 96/96 (custom-preset flow, preset off-backgrounds, palette).
+
+## 2.3.1 — 2026-12-24
+
+- **Responsive window layout.** The app now adapts when the window is
+  not fullscreen: keyboard keys scale fluidly with the board (labels
+  truncate instead of rows wrapping or clipping), the sidebar becomes
+  an icon rail below 1080 px and a top bar below 860 px, cards stack
+  and the assignment-picker options wrap on narrow widths, and the
+  content area scrolls vertically only (no horizontal scrolling at
+  800 px and up). Electron window defaults to 1180×800 and can be
+  resized down to 820×560.
+- Tests 92/92 (3 new responsive CSS/window assertions).
+
+## 2.3.0 — 2026-12-24
+
+- **One-click remapping in normal mode.** Click a key on the board and
+  an options picker opens below it: every assignable option as a
+  button, grouped (Letters, Numbers, Punctuation, F-keys, Navigation
+  & editing, Modifiers, Numpad, Media, Mouse, Macros, Special) with
+  search, the current assignment highlighted, Cancel, and a big
+  **Apply** button. Apply writes immediately through the existing
+  gated path (auto-backup, fresh read, echo check, read-back verify,
+  busy lock) with a plain "A → Z applied" status — no Assign
+  dropdown, no Stage step, no separate Apply-remap button, no confirm
+  dialog. On failure the picker stays open with the choice highlighted
+  and the key label reverts to what the keyboard holds.
+- Hidden in normal mode: Assign dropdown, modifier checkboxes, Stage
+  assignment / Stage factory default, staged list, Apply remap and
+  Load from keyboard (the keymap auto-loads on connect, layer change
+  and first key select; the picker shows the current assignment).
+  Restore original stays visible and is one click; Factory defaults
+  keeps its confirm. Knob/Fn stay protected (no picker opens).
+- Developer mode is unchanged: dropdown + modifiers +
+  stage → Apply → confirm, wizard/probe, log.
+- Tests 89/89 (picker open/groups/search/highlight/Apply/close,
+  protected Fn, failed-Apply error + revert, developer staged flow).
+
+## 2.2.1 — 2026-12-24
+
+- Bottom-row key right of Space is now labelled **Ctrl**: on the test
+  unit it is Right Ctrl by default, not Right Alt (hardware-observed).
+  Slot unchanged (84); Right Alt remains an assignable usage.
+
+## 2.2.0 — 2026-12-24
+
+- **Developer mode toggle** (sidebar, persisted in localStorage
+  `ak820.developerMode`, **default off**). Normal mode is a clean
+  everyday UI: Keys remap, Lighting, Per-key RGB Design Studio,
+  Macros, Screen (clock sync + image/GIF), System and Profiles &
+  backup, with short plain-language hints and a slim connection line
+  (status + battery).
+- Hidden in normal mode (shown exactly as before when Developer mode
+  is on): Device & log tab (discovery, read-only dump, passive
+  listen, log), slot-map verification wizard + right-side slot probe,
+  verbose device metadata, live preview frame, live colour mirror,
+  direction-code hints, screen calibration still + geometry picker,
+  onboard profile slots, About safety-model/Fn-shortcut/credits
+  detail, and protocol-jargon hint text (replaced by short normal
+  hints). The light-bar Fn+Enter note stays; its firmware-evidence
+  paragraph is developer-only.
+- Display-only change: DOM nodes stay in place, the log keeps
+  recording internally, gates/confirms/backups are identical, and
+  remap stays unlocked via the baked verified slot map. Toggling
+  Developer mode off while on the Device & log tab switches to Keys.
+  An active slot-probe warning banner stays visible in both modes.
+- Tests 85/85 (2 new: default-off/persistence/tab-switch, remap flow
+  in normal mode).
+
+## 2.1.0 — 2026-12-24
+
+- **Hardware-verified slot map baked in.** The right-side probe ran on
+  the test unit (2026-12-24): true slots are Esc=0, Caps=48, A=49,
+  Space=83, Bksp=92 (the earlier slot-29 Bksp anchor was wrong),
+  Del=106, PgUp=105, PgDn=108 (**inferred**: slot 108 stores the PgDn
+  usage, was skipped by the probe cap, physical PgDn arrived
+  unchanged), End=107, \=60, Enter=76, Right Shift=75, Up=90,
+  Left=88, Down=89, Right=91. Home is Fn+Del — there is no physical
+  Home key (slot 104 stores the Home usage). Physical right column:
+  Del, PgUp, PgDn, End, Right arrow.
+- **Layout fixed:** right-column labels corrected (PgUp/PgDn/End rows,
+  Shift row ends at ↑, Home key removed), every key carries its true
+  slot, and per-key RGB painting uses the same map, so designs land on
+  the physical keys. Del (slot 106) is remappable; protected slots
+  stay 13–15, 85, 126, 127.
+- **Fresh installs remap immediately** for the AK820 V2 Pro profile
+  (`slotMapVerified` + baked anchors); unknown/other profiles still
+  require the 4-anchor wizard. Wizard and probe remain available.
+- Docs updated (`docs/slot-map-hypothesis.md`,
+  `docs/hardware-verification.md`, README). Tests 83/83.
+
+## 2.0.2 — 2026-12-24
+
+- **Right-side slot probe (Keys tab).** Slot-map wizard anchors verified
+  on the test unit (2026-12-24): Caps=48, Esc=0, Space=83, A=49 —
+  remap unlocked. But Enter's predicted slot 60 **failed** (physical
+  Enter stayed Enter; slot 60 stores `\|`), and the other right-side
+  predicted slots store numpad/nav usages, so the physical right-side
+  keys live in other slots. The probe reads the base keymap and lists
+  candidate slots (stored page-02 usage in Bksp/Enter/Home/PgUp/Del/
+  End/PgDn/arrows/`\|`/Right Shift/numpad 0x53–0x63), excluding
+  verified-anchor and protected slots (knob 13–15, Fn, tail 126–127 —
+  Del in slot 13 is listed as excluded, never written), capped at 12
+  (F13–F24; non-numpad usages first, over-cap candidates listed as
+  skipped, never silently dropped). After an explicit confirm listing
+  exactly what will be written, it writes the probe F-keys through the
+  same gated whole-table path as remapping (auto-backup, fresh read,
+  echo check, read-back verify, gate closes on mismatch; a slot that
+  changed since the scan aborts the write). Pressing each right-side
+  physical key in the test box records arrivals with timestamps —
+  F-keys name their slot, normal arrivals mean that key's slot was not
+  a candidate. Results persist in localStorage, **Copy probe result**
+  exports plain text, a persistent banner shows while the probe is
+  active (including outside the Keys tab), and **Restore original
+  keymap** writes the exact scanned table back and verifies it.
+- **Wizard text fix:** after 4 anchors verify, the wizard no longer
+  claims the layout is an unverified hypothesis with remap locked; it
+  states the verified anchors and points at the right-side probe.
+- Docs: `docs/slot-map-hypothesis.md` updated with anchor results, the
+  Enter failure, and the probe method. Probe not yet run on hardware.
+
+## 2.0.1 — 2026-12-24
+
+- **Removed the screen clock 12/24-hour option.** Hardware test
+  (2026-12-24): the format byte (`tftDisplayTime`, system-options
+  byte 7) at both 0 and 1 left the display showing 24-hour style
+  (00:45), even after clock sync (echo MATCH) and a knob page
+  refresh — this firmware ignores the flag and always displays 24h.
+  The System tab no longer offers the select; system writes preserve
+  byte 7 exactly from the fresh read, and the status line reports it
+  raw (`clockFmtRaw=N`). Clock sync (cmd 34) is unchanged. Earlier
+  "clock-format apply VERIFIED" wording only ever proved the byte
+  read back, not that the display changed; corrected in README,
+  docs/hardware-verification.md and docs/official-parity.md.
+
+## 2.0.0 — 2026-12-24
+
+New UI, universal-configurator foundation, and honest light-bar closure
+after hardware verification on the test unit (2026-12-24).
+
+- **Completely new UI:** sidebar navigation (brand, connection +
+  recognised-profile status, sections), clean dark theme, responsive
+  (collapses to a top bar under 900 px; checked at 1280×720 and
+  1920×1080 layouts). All features, element ids, write gates, confirm
+  dialogs and tooltips preserved; no disconnect/reconnect workarounds.
+- **Universal-configurator foundation:** `src/registry.js` device
+  registry + per-model profiles. AK820 V2 Pro is profile #1 (wired
+  `0C45:80B1` FF68/FF67, dongle `0C45:FEFC` FF80, Sonix AA family,
+  20 effects + per-key, 128×128 screen wired-only, light bar Fn-only,
+  macros 20 slots/912 B). The app recognises the connected keyboard,
+  shows its profile, and only offers declared features. Unknown
+  devices get read-only discovery with a shareable report and writes
+  disabled. Architecture + how to add a keyboard: `docs/universal.md`.
+- **Light bar closed:** round-4 calibration (12 blocks incl.
+  0x1B/0x1D) showed nothing moving on Fn+Enter; experimental writes
+  light-box 0x2B (mode 1 and mode 5, brightness 3) were rejected
+  (echo mismatch, bar unchanged) and side-light 0x2D mode 5 left the
+  bar lit. Conclusion: this firmware does not implement host
+  light-bar control. The calibration/listen wizards and the
+  experimental write UI **and code paths are removed** — 0x2B/0x2D are
+  no longer allowlisted and 0x1B/0x1D are no longer read. Lighting tab
+  keeps a short Fn+Enter note. Simulating Fn+Enter in software was
+  also investigated and ruled out (docs/light-bar.md).
+- **Hardware-verified (2026-12-24):** Design Studio Apply incl. repeat
+  Apply without reconnecting; screen calibration still + GIF display
+  (128×128, 2-frame duplication fix confirmed); macro text write
+  read-back VERIFIED + restore; system read (polling 8000 Hz,
+  keyDelay 2, Windows, knob=volume, NKRO 0); Musical Rhythm demo
+  live frames. (Clock-format byte write read back, but the display
+  never changed format — see 2.0.1; option removed.)
+- **App logo:** new original keycap/bolt icon (`build/icon.png`).
+- **Fixes:** slider value labels always sync with the slider
+  (brightness/speed/sensitivity); removed the experimental colour
+  picker that could display black while white was selected (section
+  deleted with the light-bar write).
+
 ## 1.5.0 — 2026-12-23
 
 Official-parity release. Full audit in docs/official-parity.md; light-bar
 deep search in docs/light-bar-deep-search.md. Nothing below is
-hardware-verified on the author's unit yet except where stated; every
+hardware-verified on the test unit yet except where stated; every
 new write uses the existing gates (auto-backup, fresh read, confirm,
 echo, read-back, restore).
 
@@ -16,7 +398,7 @@ echo, read-back, restore).
   Fn+Enter. Experimental wired-only write control included, off by
   default behind an acknowledgement, unknown bytes preserved from a
   fresh read; mode values still undocumented and the official control
-  disconnects the author's keyboard, so round 4 comes first.
+  disconnects the the keyboard, so round 4 comes first.
 - **Macros tab:** read/parse stored macros, create text macros
   (US-layout, per-key delay), delete, write whole image via cmd 0x25
   capped at 912 B (vendor cap, one flash page; chunking is now
@@ -25,8 +407,9 @@ echo, read-back, restore).
   macros and system options too (previously stored but skipped).
 - **System tab:** game-mode block (0x11/0x21) decoded and editable —
   polling rate (1K–8K, re-enumerates USB), key response, system mode,
-  knob press mode, Win/Alt+Tab/Alt+F4 locks, screen clock 12/24h,
-  NKRO, single-key wakeup. Sleep is display-only (encoding
+  knob press mode, Win/Alt+Tab/Alt+F4 locks, screen clock 12/24h
+  (removed in 2.0.1 — firmware ignores the format byte), NKRO,
+  single-key wakeup. Sleep is display-only (encoding
   unresolved); Hall-effect/reserved bytes preserved, never written.
 - **Musical Rhythm:** host-streamed live frames (cmd 0x32, RAM only,
   wired) from microphone spectrum or a demo pattern, ~15 fps,
@@ -64,7 +447,7 @@ bytes in community protocol sources, so no guessed write ships
   with copyable result + verdict (pure formatting/analysis in
   designs.js, unit-tested).
 - Honest UI copy: official option exists but disconnects the
-  author's unit; bar is Fn+Enter-only from this app per current
+  test unit; bar is Fn+Enter-only from this app per current
   evidence; do not repeatedly retry the official control.
 
 ## 1.4.1 — 2026-12-23
@@ -107,7 +490,7 @@ Light bar + screen + UI, together.
   progress through 7 captures, plain-language prompt for each
   Fn+Enter press, and an auto-detected verdict naming the byte that
   moved on every step (analyzeCalibration, unit-tested). Still
-  read-only; Copy result for Thor when done.
+  read-only; Copy result when done.
 - Screen: drag-and-drop / click-to-pick dropzone, decode-on-select
   with animated preview of the exact RGB565 frames, frame count /
   native delays / 1-frame and near-black warnings before upload,
@@ -165,7 +548,7 @@ per-key table (Keymotion). See docs/hardware-verification.md.
 
 ## 1.3.2 — 2026-12-23
 
-- Fix: preset dropdown was empty on the author's PC. designs.js and
+- Fix: preset dropdown was empty on the the test PC. designs.js and
   protocol.js both declared a top-level `const __exports` in the shared
   browser global scope; the duplicate killed designs.js with a
   SyntaxError, so no presets loaded (Node tests stayed green because

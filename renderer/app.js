@@ -2,6 +2,7 @@
 const P = window.AK820Protocol;
 const L = window.AK820Layout;
 const D = window.AK820Designs;
+const R = window.AK820Registry;
 const $ = (id) => document.getElementById(id);
 const hex = (v, n = 4) => v.toString(16).toUpperCase().padStart(n, '0');
 const bytesHex = (buf) => P.toHex(buf instanceof Uint8Array ? buf : new Uint8Array(buf));
@@ -16,6 +17,60 @@ function plog(line) {
   $('copyLog').disabled = false;
 }
 
+// ---------- developer mode ----------
+// Normal mode (default) hides diagnostics/log/wizard/probe/protocol
+// detail via the body class + .dev-only CSS; DOM nodes stay in place,
+// the log keeps recording, and every safety gate is unchanged.
+// Normal mode also makes remapping one-click (see assignSel handler);
+// Developer mode keeps the staged stage -> Apply -> confirm flow.
+let developerMode = !!loadJSON('ak820.developerMode', false);
+
+// ---------- appearance (dark / light) ----------
+// Chosen in System > Appearance, applied to the whole app via the
+// body class + CSS variables, persisted across restarts. Dark default.
+let theme = loadJSON('ak820.theme', 'dark') === 'light' ? 'light' : 'dark';
+function applyTheme(next, persist = true) {
+  theme = next === 'light' ? 'light' : 'dark';
+  document.body.classList.toggle('light-theme', theme === 'light');
+  for (const [id, name] of [['themeDark', 'dark'], ['themeLight', 'light']]) {
+    const btn = $(id);
+    if (btn) { btn.classList.toggle('active', theme === name);
+      btn.setAttribute && btn.setAttribute('aria-pressed', String(theme === name)); }
+  }
+  if (persist) saveJSON('ak820.theme', theme);
+}
+function switchTab(name) {
+  document.querySelectorAll('.tab').forEach((b) =>
+    b.classList.toggle('active', b.dataset.tab === name));
+  document.querySelectorAll('.panel').forEach((panel) =>
+    panel.classList.toggle('hidden', panel.id !== 'tab-' + name));
+  // Macros list is always visible; load it from the keyboard on open.
+  if (name === 'macros' && cmdDevice && !macroState.loaded) readMacrosFromKeyboard();
+  // System shows current return rate / response without a Read click.
+  if (name === 'system' && cmdDevice && !systemLoaded) readSystemSettings();
+  if (name === 'lighting' && cmdDevice && !lightingLoaded) loadLightingFromKeyboard();
+}
+function applyDeveloperMode(on, persist = true) {
+  developerMode = !!on;
+  document.body.classList.toggle('developer-mode', developerMode);
+  const toggle = $('developerMode');
+  if (toggle) toggle.checked = developerMode;
+  if (persist) saveJSON('ak820.developerMode', developerMode);
+  // Never leave the user on a tab that just got hidden.
+  if (!developerMode) {
+    const active = document.querySelectorAll('.tab').find((b) => b.classList.contains('active'));
+    if (active && active.dataset.tab === 'device') switchTab('keys');
+  }
+  renderSystemStatus(); // plain in normal mode, detailed in dev mode
+  slotGateCacheKey = null; // slot-gate copy differs per mode
+  renderSlotGate();
+  if (document.getElementById('assignSel')) {
+    if (developerMode) closePicker();
+    else if (keymapState.selected && !keymapState.selected.protected) openPicker(keymapState.selected);
+    refreshButtons();
+  }
+}
+
 // ---------- state ----------
 let cmdDevice = null;      // FF68 wired (or FF68-over-dongle if ever exposed)
 let screenDevice = null;   // FF67
@@ -26,24 +81,24 @@ let dongleReadsOk = false; // diagnostic only: effect+keymap reads succeeded thi
 let writeGateOpen = true;
 let connectedAt = 0;
 let deviceInfo = null;
+let currentMatch = null; // registry match for the connected keyboard (null = none/unknown)
 let listening = false;
 let uploadCancelled = false;
 const originals = {};      // label -> {before, restoreFn}
 let currentBlocks = {};    // last read blocks for profiles
 let keymapState = { layer: 'base', loaded: null, staged: new Map(), selected: null };
+let pickerChoice = null; // ASSIGNMENTS index chosen in the normal-mode picker
+let lightingLoaded = false;
 let perKeyState = { colors: {}, loaded: false, tool: 'paint' };
-let lightBarBaseline = null; // { blocks: {name: Uint8Array}, missing: [name] } — all read blocks
 let wizardBaseline = null;
+let probeState = loadJSON('ak820.slotProbe', null); // right-side slot probe (v2.0.2), persisted
+if (probeState && (!Array.isArray(probeState.candidates) || !Array.isArray(probeState.arrivals) ||
+    !Array.isArray(probeState.original))) probeState = null; // corrupt/foreign state: ignore, never guess
+if (probeState) { probeState.skipped = probeState.skipped || []; probeState.excluded = probeState.excluded || []; }
 let writeBusy = false; // one gated write at a time (double-click / overlap guard)
-let lightBarCaptureCount = 0;
-let lightBarReading = false; // all-blocks capture in progress (many HID reads)
-let lightBarCapturesCache = null; // in-memory copy; localStorage is persistence only
-let lightBarListen = null; // { startedAt, reports: [] } while a round-3 window is open
-let lightBarListenSteps = null; // cached round-3 steps
 let screenDecoded = null;
 let macroState = { macros: [], loaded: false, names: {} };
 let systemLoaded = false;
-let lightBoxReads = {}; // name -> Uint8Array(24) fresh reads
 let musicState = null; // {timer, stream, ctx, analyser, demoT} // { file, frames:[Uint8Array], delays, isGif, totalFrames, w, h }
 let screenPreviewTimer = null;
 const boardButtons = { keyboard: new Map(), perKeyBoard: new Map() };
@@ -64,13 +119,6 @@ function settleRemaining() { return Math.max(0, 5000 - (Date.now() - connectedAt
 let pendingWaiter = null;
 function inputHandler(e) {
   const b = new Uint8Array(e.data.buffer);
-  if (lightBarListen) {
-    lightBarListen.reports.push({
-      offsetMs: Date.now() - lightBarListen.startedAt,
-      reportId: e.reportId, hex: bytesHex(b),
-    });
-    plog('Light-bar listen: INPUT reportId=' + e.reportId + ' ' + bytesHex(b));
-  }
   if (b[0] === 0x55 && b[1] === 0xfc) {
     plog('NOTE: 55 FC reset notice — keyboard state may have changed; write gate closed until re-read.');
     setGate(false, 'reset notice received.');
@@ -150,6 +198,7 @@ async function refreshStatus() {
       ' · ' + linkLabel() + ' · battery ' + info.batteryPercent + '% (charge state ' + info.chargeState + ')' +
       ' · firmware bcd 0x' + hex(info.firmwareBcd) + ' · model 0x' + hex(info.modelCode) +
       ' · macro memory ' + info.macroMemoryBytes + ' B · max screen frames ' + info.maxScreenFrames;
+    setConn('ok', 'Connected', (isDongle() ? '2.4GHz dongle' : 'USB cable') + ' · Battery ' + info.batteryPercent + '%');
     plog('Status: ' + $('deviceMeta').textContent);
   }
 }
@@ -196,7 +245,7 @@ async function gatedTableWrite(opts) {
   try { return await gatedTableWriteInner(opts); }
   finally { writeBusy = false; refreshButtons(); }
 }
-async function gatedTableWriteInner({ cmd, readCmd, label, buildAfter, compare, summarise, skipBackup, softReadback, sizeOverride }) {
+async function gatedTableWriteInner({ cmd, readCmd, label, buildAfter, compare, summarise, skipBackup, softReadback, sizeOverride, skipConfirm }) {
   if (!cmdDevice) return false;
   try { P.assertTransportWriteAllowed(cmd, transportKind()); }
   catch (e) { plog(e.message); return false; }
@@ -211,7 +260,7 @@ async function gatedTableWriteInner({ cmd, readCmd, label, buildAfter, compare, 
   catch (e) { plog(label + ': ' + e.message); return false; }
   if (after.every((v, i) => v === before[i])) { plog(label + ': no change vs keyboard; nothing written.'); return true; }
   const diffs = P.diffSlots(before, after);
-  const ok = window.confirm(
+  const ok = skipConfirm || window.confirm(
     label + ' — write ' + size + ' bytes (AA cmd ' + hex(cmd, 2) + ') to the keyboard?\n\n' +
     summarise(before, after, diffs) + '\n\n' +
     'A backup is saved first. The table is written whole, each chunk echo-checked, ' +
@@ -275,11 +324,11 @@ async function gatedTableWriteInner({ cmd, readCmd, label, buildAfter, compare, 
   refreshButtons();
   return true;
 }
-async function restoreTable(label, cmd, readCmd) {
+async function restoreTable(label, cmd, readCmd, opts = {}) {
   const orig = originals[label];
   if (!orig) return false;
   const done = await gatedTableWrite({
-    cmd, readCmd, label: label + ' restore',
+    cmd, readCmd, label: label + ' restore', skipConfirm: !!opts.skipConfirm,
     buildAfter: () => Uint8Array.from(orig.before),
     sizeOverride: orig.before.length,
     compare: cmd === 0x22 || cmd === 0x26 ? P.compareKeymapReadback : cmd === 0x23 ? P.compareEffectReadback
@@ -288,6 +337,14 @@ async function restoreTable(label, cmd, readCmd) {
   });
   if (done) { delete originals[label]; plog(label + ' original restored and verified.'); refreshButtons(); }
   return done;
+}
+
+
+// Sidebar connection card: dot + bold title + muted sub-line.
+function setConn(state, title, sub) {
+  $('connStatus').className = 'conn ' + state;
+  $('connTitle').textContent = title;
+  $('connSub').textContent = sub || '';
 }
 
 // ---------- connection ----------
@@ -300,12 +357,43 @@ function describe(d) {
       featureReports: (c.featureReports || []).map((r) => r.reportId) })) };
 }
 function hasCollection(d, page) { return (d.collections || []).some((c) => c.usagePage === page); }
+
+function applyProfileMatch(match, deviceForDiscovery) {
+  currentMatch = match && match.known ? match : null;
+  const badge = $('profileBadge');
+  if (currentMatch) {
+    badge.textContent = currentMatch.profile.name + ' · ' +
+      (currentMatch.transportKind === 'dongle' ? '2.4GHz dongle' : 'USB-C') + ' profile';
+    badge.classList.remove('unknown'); badge.title = badge.textContent;
+    plog('Recognised keyboard: ' + currentMatch.profile.name + ' (profile ' +
+      currentMatch.profile.id + ', ' + currentMatch.transportKind + ', matched by ' +
+      (currentMatch.matchedBy || 'identity') + '). Features: ' +
+      Object.entries(currentMatch.profile.features)
+        .filter(([, v]) => v === true).map(([k]) => k).join(', ') +
+      (R.lightBarFnOnly(currentMatch) ? '; light bar Fn+Enter only' : ''));
+  } else if (deviceForDiscovery) {
+    badge.textContent = 'Unknown keyboard — read-only discovery';
+    badge.classList.add('unknown'); badge.title = badge.textContent;
+    plog(R.discoveryReport(deviceForDiscovery));
+  } else {
+    badge.textContent = 'No keyboard recognised yet';
+    badge.classList.remove('unknown'); badge.title = badge.textContent;
+  }
+  // Show only sections the profile declares (Device/About always visible).
+  for (const btn of document.querySelectorAll('.tab')) {
+    const feature = btn.dataset.feature;
+    if (!feature) continue;
+    const show = !currentMatch || R.featureEnabled(currentMatch, feature);
+    btn.classList.toggle('hidden', !show);
+  }
+}
 function attachInput(d) {
   if (listenerDevices.has(d)) return; // reconnect must not double-handle replies
   listenerDevices.add(d);
   d.addEventListener('inputreport', inputHandler);
 }
 async function adoptDevices(devices) {
+  const registryMatch = R.matchDevices(devices);
   const ff68 = devices.find((d) => hasCollection(d, 0xff68));
   const ff67 = devices.find((d) => hasCollection(d, 0xff67));
   // FEFC exposes several interfaces as separate WebHID devices. The probe
@@ -322,43 +410,61 @@ async function adoptDevices(devices) {
     plog('Dongle interfaces: ' + JSON.stringify(devices.filter((d) => d.vendorId === 0x0c45 && d.productId === 0xfefc).map(describe)));
     if (!hasCollection(dongle, 0xff80)) {
       linkKind = 'dongle-passive';
-      $('connStatus').textContent = '● Dongle detected (no FF80 interface)';
-      $('connStatus').className = 'conn warnstate';
+      setConn('warnstate', 'Dongle detected', 'No FF80 interface — config unavailable');
       $('deviceMeta').textContent = dongle.productName + ' ' + hex(dongle.vendorId) + ':' + hex(dongle.productId) +
         ' — FF80 interface not granted; config over dongle unavailable. Scan dongle candidates and pick HS USB Dongle.';
       refreshButtons();
       return true;
     }
-    // FF80 transport: AA device-info forwarding proven on author's unit.
+    // FF80 transport: AA device-info forwarding proven on test unit.
     cmdDevice = dongle;
     attachInput(cmdDevice);
     connectedAt = Date.now();
     linkKind = 'dongle-ff80';
     dongleReadsOk = false;
     setGate(true);
-    $('connStatus').textContent = '● Connected — 2.4GHz dongle (FF80 config)';
-    $('connStatus').className = 'conn ok';
+    setConn('ok', 'Connected', '2.4GHz dongle');
     $('deviceMeta').textContent = dongle.productName + ' ' + hex(dongle.vendorId) + ':' + hex(dongle.productId) +
       ' · dongle config mode (proven on author\'s unit): lighting, remap, per-key RGB and clock work over FF80 with the same safety gates as wired. Screen image/GIF is wired-only (FF67 channel absent on dongle).';
+    applyProfileMatch(registryMatch, dongle);
     plog('Dongle FF80 transport selected: ' + JSON.stringify(describe(dongle)) + ' [FF80 OK]');
     refreshButtons();
     await refreshStatus();
+    await loadLightingFromKeyboard(); // current effect ready without a Read click
+    await loadKeymapFromKeyboard(); // labels/picker ready without a Load click
+    await readMacrosFromKeyboard(); // Your macros list ready without a Read click
     if ($('autoClock').checked) syncClock(true);
     return true;
   }
-  if (!ff68) return false;
+  if (!ff68) {
+    // Unknown / unsupported device: read-only discovery, never writes.
+    if (devices.length) {
+      applyProfileMatch(null, devices[0]);
+      setConn('warnstate', 'Unknown device', 'Read-only discovery');
+      $('deviceMeta').textContent = 'No profile matches this device, so no configuration writes are available. ' +
+        (developerMode
+          ? 'See Device & log for the discovery report you can share to request a profile.'
+          : 'Turn on Developer mode (sidebar) for the discovery report you can share to request a profile.');
+      $('deviceOut').textContent = R.discoveryReport(devices);
+      refreshButtons();
+    }
+    return false;
+  }
   cmdDevice = ff68;
   if (!cmdDevice.opened) await cmdDevice.open();
   attachInput(cmdDevice);
   connectedAt = Date.now();
   linkKind = cmdDevice.productId === 0x80b1 ? 'wired' : 'dongle-ff68';
   setGate(true);
-  $('connStatus').textContent = '● Connected — ' + (linkKind === 'wired' ? 'USB cable' : 'FF68 device ' + hex(cmdDevice.productId));
-  $('connStatus').className = 'conn ok';
+  setConn('ok', 'Connected', linkKind === 'wired' ? 'USB cable' : 'FF68 device ' + hex(cmdDevice.productId));
+  applyProfileMatch(registryMatch, cmdDevice);
   plog('Connected: ' + cmdDevice.productName + ' ' + hex(cmdDevice.vendorId) + ':' + hex(cmdDevice.productId) +
     ' collections=' + JSON.stringify(describe(cmdDevice).collections));
   refreshButtons();
   await refreshStatus();
+  await loadLightingFromKeyboard(); // current effect ready without a Read click
+  await loadKeymapFromKeyboard(); // labels/picker ready without a Load click
+  await readMacrosFromKeyboard(); // Your macros list ready without a Read click
   if ($('autoClock').checked) syncClock(true);
   return true;
 }
@@ -383,8 +489,8 @@ $('disconnectBtn').addEventListener('click', async () => {
   for (const d of [cmdDevice, screenDevice, dongleDevice]) {
     if (d && d.opened) { try { await d.close(); } catch { /* already closed */ } }
   }
-  cmdDevice = screenDevice = dongleDevice = null; linkKind = null; deviceInfo = null; dongleReadsOk = false; dongleBattery = null;
-  $('connStatus').textContent = '● Not connected'; $('connStatus').className = 'conn disconnected';
+  cmdDevice = screenDevice = dongleDevice = null; lightingLoaded = false; linkKind = null; deviceInfo = null; applyProfileMatch(null); dongleReadsOk = false; dongleBattery = null;
+  setConn('disconnected', 'Not connected', 'Plug in USB-C or the 2.4GHz dongle');
   $('deviceMeta').textContent = 'Disconnected.';
   plog('Disconnected.');
   refreshButtons();
@@ -398,12 +504,11 @@ if (navigator.hid) {
   navigator.hid.addEventListener('disconnect', (e) => {
     plog('HID disconnect event: ' + e.device.productName);
     let changed = false;
-    if (e.device === cmdDevice) { cmdDevice = null; linkKind = null; deviceInfo = null; changed = true; }
+    if (e.device === cmdDevice) { cmdDevice = null; lightingLoaded = false; linkKind = null; deviceInfo = null; changed = true; }
     if (e.device === screenDevice) { screenDevice = null; changed = true; }
     if (e.device === dongleDevice) { dongleDevice = null; dongleBattery = null; changed = true; }
     if (changed) {
-      $('connStatus').textContent = '● Disconnected (device removed)';
-      $('connStatus').className = 'conn disconnected'; refreshButtons();
+      setConn('disconnected', 'Disconnected', 'Device removed'); refreshButtons();
     }
   });
   // Auto-reconnect on launch to previously granted FF68 device.
@@ -422,7 +527,7 @@ function refreshButtons() {
     'syncClock','readAll','listen','saveProfile','wizardBaseline','livePreview'])
     $(id).disabled = !c && !(id === 'disconnectBtn' && dongleDevice);
   if (dongle) $('livePreview').disabled = true; // cmd 32 wired-only for now
-  const canWrite = c && writeGateOpen && !writeBusy;
+  const canWrite = c && writeGateOpen && !writeBusy && R.writesAllowed(currentMatch);
   $('applyLighting').disabled = !canWrite;
   $('applyLighting').title = !c ? 'Connect the keyboard first'
     : !writeGateOpen ? 'Write gate closed — reconnect and re-read first'
@@ -438,14 +543,7 @@ function refreshButtons() {
     : writeBusy ? 'A write is in progress'
     : !perKeyState.loaded ? 'Load a preset, paint, or load a saved design first' : '';
   $('restorePerKey').disabled = !(canWrite && originals['Per-key colours']);
-  // Saved-design / profile row buttons track connection + gate live,
-  // instead of only at render time (they stayed disabled after connect).
-  for (const btn of document.querySelectorAll('[data-design-apply]')) {
-    btn.disabled = !canWrite;
-    btn.title = !c ? 'Connect the keyboard first, then Apply'
-      : !writeGateOpen ? 'Write gate closed — reconnect and re-read first'
-      : writeBusy ? 'A write is in progress' : 'Load this design and apply it to the keyboard';
-  }
+  // Profile row buttons track connection + gate live.
   for (const btn of document.querySelectorAll('[data-profile-apply]')) {
     btn.disabled = !canWrite;
     btn.title = !c ? 'Connect the keyboard first'
@@ -453,26 +551,29 @@ function refreshButtons() {
       : writeBusy ? 'A write is in progress' : '';
   }
   $('wizardDiff').disabled = !(c && wizardBaseline);
-  $('lightBarBaseline').disabled = !c || lightBarReading;
-  $('lightBarDiff').disabled = !(c && lightBarBaseline) || lightBarReading;
-  $('lightBarCopy').disabled = !lightBarCaptureCount;
-  $('lightBarListenStart').disabled = !c || !!lightBarListen || lightBarReading;
-  $('lightBarListenCopy').disabled = !(lightBarListenSteps && lightBarListenSteps.length);
   $('wizardTest').disabled = !c || writeBusy;
+  const probeActive = !!(probeState && probeState.active);
+  $('probeScan').disabled = !c || writeBusy || probeActive;
+  $('probeScan').title = probeActive ? 'Restore the active probe before scanning again'
+    : !c ? 'Connect the keyboard first' : 'Read the base keymap and list candidate slots (read-only)';
+  $('probeWrite').disabled = !(canWrite && probeState && probeState.candidates.length && !probeActive);
+  $('probeRestore').disabled = !(canWrite && probeActive);
+  $('probeCopy').disabled = !(probeState && (probeState.candidates.length || probeState.arrivals.length));
   $('macroRead').disabled = !c;
   $('macroApply').disabled = !(canWrite && macroState.loaded);
   $('macroRestore').disabled = !(canWrite && originals['Macros']);
+  // Normal mode Save writes straight to the keyboard, so it needs a
+  // writable connection; Developer mode stages for the raw Write button.
+  const macroSaveReady = developerMode || canWrite;
+  $('macroRecordSave').disabled = macroRecording || !recordedEvents().length || !macroSaveReady;
+  $('macroRecordSave').title = macroSaveReady ? '' : 'Connect the keyboard first';
+  $('macroAdd').disabled = !macroSaveReady;
+  $('macroAdd').title = macroSaveReady ? '' : 'Connect the keyboard first';
   $('systemRead').disabled = !c;
   $('systemApply').disabled = !(canWrite && systemLoaded);
+  $('systemApply').title = !c ? 'Connect the keyboard first'
+    : !systemLoaded ? 'Reading current settings…' : '';
   $('systemRestore').disabled = !(canWrite && originals['System settings']);
-  $('lightBoxRead').disabled = !c;
-  $('lightBoxApply').disabled = !(canWrite && !dongle && $('lightBoxAck').checked &&
-    lightBoxReads[$('lightBoxBlock').value]);
-  $('lightBoxApply').title = dongle ? 'Experimental light-box write is wired-only'
-    : !$('lightBoxAck').checked ? 'Tick the experimental acknowledgement first'
-    : !lightBoxReads[$('lightBoxBlock').value] ? 'Read the blocks first (round 4)' : '';
-  $('lightBoxRestore').disabled = !(canWrite && !dongle &&
-    (originals['Light box'] || originals['Side light']));
   $('musicStart').disabled = !c || dongle || !!musicState;
   $('musicStart').title = dongle ? 'Musical Rhythm live frames are wired-only for now' : '';
   $('musicStop').disabled = !musicState;
@@ -487,19 +588,21 @@ function refreshButtons() {
     ' — no onboard slot switching offered. Host profiles above are the way.';
   $('stageAssign').disabled = !keymapState.selected;
   $('stageDefault').disabled = !keymapState.selected;
-  $('uploadScreen').disabled = !(!isDongle() && screenDevice && $('screenAck').checked);
-  $('uploadCalibration').disabled = $('uploadScreen').disabled;
+  // One-click picker: locked while a write runs, with nothing selected,
+  // or on a protected key (Knob/Fn can never be reassigned).
+  $('assignSel').disabled = writeBusy || !keymapState.selected || !!keymapState.selected.protected;
+  $('pickerApply').disabled = writeBusy || pickerChoice == null ||
+    !keymapState.selected || !!keymapState.selected.protected;
+  $('uploadScreen').disabled = !(!isDongle() && screenDevice && $('screenAck').checked && screenDecoded);
+  $('uploadCalibration').disabled = !(!isDongle() && screenDevice && $('screenAck').checked);
+  $('clearScreenFile').disabled = !screenDecoded;
   $('dongleProbe').disabled = !dongleDevice;
-  renderLightBar();
   renderSlotGate();
 }
 
 // ---------- tabs ----------
-document.querySelectorAll('.tab').forEach((btn) => btn.addEventListener('click', () => {
-  document.querySelectorAll('.tab').forEach((b) => b.classList.remove('active'));
-  btn.classList.add('active');
-  document.querySelectorAll('.panel').forEach((p) => p.classList.toggle('hidden', p.id !== 'tab-' + btn.dataset.tab));
-}));
+document.querySelectorAll('.tab').forEach((btn) =>
+  btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
 
 // ---------- keyboards (visual) ----------
 function renderKeyboard(el, mode) {
@@ -512,7 +615,7 @@ function renderKeyboard(el, mode) {
     b.style.flexGrow = key.width;
     b.dataset.keyId = key.id;
     b.innerHTML = '<span class="klabel">' + key.label + '</span><span class="ksub"></span>';
-    b.title = key.label + ' · predicted slot ' + key.predictedSlot + (key.protected ? ' · protected' : '');
+    b.title = key.label + ' · slot ' + L.slotFor(key) + (key.protected ? ' · protected' : '');
     if (mode === 'remap') b.addEventListener('click', () => selectKey(key, b));
     // paint board uses delegated pointer events (drag-to-paint) below
     if (cache) cache.set(key.id, b);
@@ -529,20 +632,54 @@ function keyButton(boardId, keyId) {
 }
 
 // ---------- slot gate / wizard ----------
-function slotGateOpen() { return Object.keys(L.verifiedAnchors()).length >= 4; }
+// The AK820 V2 Pro profile ships a hardware-verified slot map
+// (profile.slotMapVerified, anchors baked into renderer/layout.js), so
+// a fresh install can remap it as soon as it is recognised. Any other
+// profile still needs 4 wizard-verified anchors on that unit.
+function bakedSlotMap() {
+  return !!(currentMatch && currentMatch.profile && currentMatch.profile.slotMapVerified);
+}
+function slotGateOpen() {
+  return bakedSlotMap() || Object.keys(L.verifiedAnchors()).length >= 4;
+}
 let slotGateCacheKey = null;
 function renderSlotGate() {
   const anchors = L.verifiedAnchors();
-  const cacheKey = JSON.stringify(anchors);
+  const baked = bakedSlotMap();
+  const cacheKey = JSON.stringify(anchors) + '|' + baked + '|' + developerMode;
   if (cacheKey === slotGateCacheKey) return; // called from refreshButtons often
   slotGateCacheKey = cacheKey;
   const n = Object.keys(anchors).length;
-  $('slotGate').innerHTML = slotGateOpen()
-    ? '✅ Slot map verified (' + n + ' anchors). Remap writes unlocked.'
-    : '🔒 Remap writes locked: slot map is a hypothesis. Verify ' + (4 - n) + ' more anchor key(s) with the wizard below (' + n + '/4 done). Lighting and per-key colours are unaffected.';
-  $('wizardStatus').textContent = n
-    ? 'Verified anchors: ' + Object.entries(anchors).map(([k, v]) => k + '→slot ' + v).join(', ')
-    : 'No anchors verified yet.';
+  const bakedAnchors = L.bakedAnchors();
+  // Normal mode: no banner when remapping simply works — only explain
+  // when it is locked. Developer mode keeps the detailed status.
+  const slotGateText = !developerMode
+    ? (slotGateOpen()
+      ? ''
+      : '🔒 Remapping is locked for this keyboard until its key layout is verified. ' +
+        'Turn on Developer mode (sidebar) to run the verification wizard. Lighting and per-key colours still work.')
+    : baked
+      ? '✅ Slot map hardware-verified for this profile (' + Object.keys(bakedAnchors).length +
+        ' baked anchors, PgDn slot inferred). Remap writes unlocked.'
+      : slotGateOpen()
+        ? '✅ Slot map verified (' + n + ' anchors). Remap writes unlocked.'
+        : '🔒 Remap writes locked: slot map is a hypothesis. Verify ' + (4 - n) + ' more anchor key(s) with the wizard below (' + n + '/4 done). Lighting and per-key colours are unaffected.';
+  $('wizardStatus').textContent = baked
+    ? 'Baked verified anchors: ' + Object.entries(bakedAnchors).map(([k, v]) => k + '→slot ' + v).join(', ') +
+      (n ? ' · Your anchors: ' + Object.entries(anchors).map(([k, v]) => k + '→slot ' + v).join(', ') : '')
+    : n
+      ? 'Verified anchors: ' + Object.entries(anchors).map(([k, v]) => k + '→slot ' + v).join(', ')
+      : 'No anchors verified yet.';
+  $('wizardHint').textContent = baked
+    ? '✅ This profile\'s slot map was verified on hardware (2026-12-24), right-side keys included — ' +
+      'no wizard run needed. The wizard and probe below stay available to re-check any key on your unit.'
+    : slotGateOpen()
+      ? '✅ ' + n + ' anchors verified on this unit — remap writes are unlocked. ' +
+        'Note: anchors do not prove every slot. Use the right-side slot probe below before remapping right-side keys.'
+      : 'The slot→key layout is a hypothesis until verified on your unit. Remap writes stay locked ' +
+        'until you verify at least 4 anchor keys (' + n + '/4 done). Two ways:';
+  $('slotGate').innerHTML = slotGateText;
+  $('slotGate').classList.toggle('hidden', !slotGateText);
 }
 function recordAnchor(key, slot) {
   L.saveOverride(key.id, slot, key.label + ' (' + key.id + ')');
@@ -551,7 +688,7 @@ function recordAnchor(key, slot) {
 }
 $('wizardReset').addEventListener('click', () => {
   L.clearVerification();
-  wizardBaseline = null; plog('Slot verification reset.'); refreshButtons();
+  wizardBaseline = null; plog('Your slot verification reset (baked profile anchors, if any, still apply).'); refreshButtons();
 });
 $('wizardBaseline').addEventListener('click', async () => {
   wizardBaseline = await readBlock(0x12, 512, 'wizard baseline base-keymap', true);
@@ -576,7 +713,7 @@ $('wizardTest').addEventListener('click', async () => {
   const key = L.KEYS.find((k) => k.id === $('anchorSel').value);
   if (!key || key.protected) { plog('Pick a non-protected anchor key.'); return; }
   const slot = L.slotFor(key);
-  const ok = window.confirm('In-app slot test: write F13 to predicted slot ' + slot + ' for "' + key.label +
+  const ok = window.confirm('In-app slot test: write F13 to slot ' + slot + ' for "' + key.label +
     '" (whole base keymap, gated + verified), then you press that key in the test box. ' +
     'Restore afterwards with Restore original in the Keys tab. Proceed?');
   if (!ok) return;
@@ -589,7 +726,7 @@ $('wizardTest').addEventListener('click', async () => {
       return after;
     },
     compare: P.compareKeymapReadback,
-    summarise: () => 'Slot ' + slot + ' (' + key.label + ' predicted) → F13 for verification.',
+    summarise: () => 'Slot ' + slot + ' (' + key.label + ') → F13 for verification.',
   });
   if (done) {
     plog('Now click the key test box and press physical "' + key.label + '". If F13 arrives, anchor records automatically.');
@@ -601,6 +738,15 @@ $('keyTest').addEventListener('keydown', (e) => {
   e.preventDefault();
   $('keyTest').value = e.key + ' (' + e.code + ')';
   plog('Key test received: ' + e.key + ' / ' + e.code);
+  if (probeState && probeState.active) {
+    const hit = probeState.candidates.find((c) => c.probeKey === e.key || c.probeKey === e.code);
+    probeState.arrivals.push({ at: new Date().toISOString(), key: e.key, code: e.code,
+      slot: hit ? hit.slot : null });
+    saveProbe(); renderProbe();
+    plog(hit ? 'Probe arrival: ' + hit.probeKey + ' = slot ' + hit.slot +
+        ' (stored ' + hit.name + ') — the physical key you just pressed lives in slot ' + hit.slot + '.'
+      : 'Probe arrival: ' + e.key + ' (' + e.code + ') arrived normally — that physical key\'s slot was not in the candidate set.');
+  }
   const expectId = $('keyTest').dataset.expectAnchor;
   if (expectId && (e.key === 'F13' || e.code === 'F13')) {
     const key = L.KEYS.find((k) => k.id === expectId);
@@ -610,9 +756,145 @@ $('keyTest').addEventListener('keydown', (e) => {
   }
 });
 
+
+// ---------- right-side slot probe (v2.0.2) ----------
+const PROBE_PRESS_ORDER = 'Bksp, \\, PgUp, Enter, PgDn, Right Shift, ↑, End, ←, ↓, →, Del';
+function saveProbe() { saveJSON('ak820.slotProbe', probeState); }
+function renderProbe() {
+  const banner = $('probeBanner');
+  if (!probeState) {
+    banner.classList.add('hidden');
+    $('probeGlobalBanner').classList.add('hidden');
+    $('probeStatus').textContent = 'No probe scan yet.';
+    $('probeResults').textContent = '';
+    return;
+  }
+  const lines = [];
+  lines.push(probeState.active
+    ? '⚠ PROBE ACTIVE — candidate slots currently send F13–F24 instead of their normal keys. ' +
+      'Press each right-side physical key in the test box, one at a time: ' + PROBE_PRESS_ORDER +
+      '. Then use "Restore original keymap" below. Do not leave the probe unrestored.'
+    : probeState.restored
+      ? 'Probe finished and original keymap restored and verified — keys are back to normal.'
+      : 'Probe scan ready. Review the candidate list, then write the probe F-keys (you will confirm the exact list first).');
+  lines.push('Candidates (' + probeState.candidates.length + '):');
+  for (const c of probeState.candidates)
+    lines.push('  slot ' + c.slot + ': ' + c.name + ' (' + c.usageHex + ') -> ' + c.probeKey);
+  if (probeState.skipped.length) {
+    lines.push('Skipped — over the 12-candidate cap, NOT probed (run a second probe after restoring if needed):');
+    for (const c of probeState.skipped)
+      lines.push('  slot ' + c.slot + ': ' + c.name + ' (' + c.usageHex + ')');
+  }
+  if (probeState.excluded.length) {
+    lines.push('Excluded matching slots (never written):');
+    for (const c of probeState.excluded)
+      lines.push('  slot ' + c.slot + ': ' + c.name + ' (' + c.usageHex + ') — ' + c.reason +
+        (c.slot === 13 ? ' (Del cannot be probed while its usage sits in protected slot 13)' : ''));
+  }
+  $('probeStatus').textContent = lines.join('\n');
+  $('probeResults').textContent = probeState.arrivals.length
+    ? 'Arrivals:\n' + probeState.arrivals.map((a) =>
+        '  ' + a.at + ' ' + a.key + ' (' + a.code + ')' +
+        (a.slot != null ? ' = slot ' + a.slot : ' — normal key, its slot was not a candidate')).join('\n')
+    : 'No arrivals recorded yet.';
+  if (probeState.active) {
+    banner.textContent = '⚠ Right-side slot probe is ACTIVE: ' +
+      probeState.candidates.map((c) => 'slot ' + c.slot + '=' + c.probeKey).join(', ') +
+      '. Those keys will not type normally until you restore the original keymap (Keys tab → Right-side slot probe → Restore original keymap).';
+    banner.classList.remove('hidden');
+    $('probeGlobalBanner').textContent = banner.textContent;
+    $('probeGlobalBanner').classList.remove('hidden');
+  } else { banner.classList.add('hidden'); $('probeGlobalBanner').classList.add('hidden'); }
+}
+$('probeScan').addEventListener('click', async () => {
+  if (probeState && probeState.active) { plog('Probe already active — restore it before scanning again.'); return; }
+  const before = await readBlock(0x12, 512, 'probe scan base-keymap', true);
+  if (!before) { plog('Probe scan failed: base keymap read failed. Nothing written.'); return; }
+  const verifiedSlots = Object.values(L.verifiedAnchors());
+  const sel = P.selectProbeCandidates(before, { verifiedSlots });
+  probeState = { startedAt: new Date().toISOString(), active: false, restored: false,
+    candidates: sel.candidates, skipped: sel.skipped, excluded: sel.excluded,
+    arrivals: [], original: Array.from(before),
+    hadOriginalBefore: !!originals['Base keymap'] };
+  saveProbe(); renderProbe(); refreshButtons();
+  plog('Probe scan: ' + sel.candidates.length + ' candidate slot(s): ' +
+    sel.candidates.map((c) => 'slot ' + c.slot + ' ' + c.name + '->' + c.probeKey).join(', ') +
+    (sel.skipped.length ? '. SKIPPED over cap: ' +
+      sel.skipped.map((c) => 'slot ' + c.slot + ' ' + c.name).join(', ') : '') +
+    (sel.excluded.length ? '. Excluded: ' +
+      sel.excluded.map((c) => 'slot ' + c.slot + ' ' + c.name + ' (' + c.reason + ')').join(', ') : '') +
+    '. Nothing written yet.');
+});
+$('probeWrite').addEventListener('click', async () => {
+  if (!probeState || probeState.active || !probeState.candidates.length) return;
+  const list = probeState.candidates.map((c) =>
+    'slot ' + c.slot + ': ' + c.name + ' (' + c.usageHex + ') -> ' + c.probeKey).join('\n');
+  const extra = (probeState.skipped.length
+      ? '\n\nSkipped (over 12-candidate cap, NOT written): ' +
+        probeState.skipped.map((c) => 'slot ' + c.slot + ' ' + c.name).join(', ') : '') +
+    (probeState.excluded.length
+      ? '\n\nExcluded (protected/verified, NOT written): ' +
+        probeState.excluded.map((c) => 'slot ' + c.slot + ' ' + c.name).join(', ') : '');
+  if (!window.confirm('Right-side slot probe — write these probe F-keys?\n\n' + list + extra +
+      '\n\nThe whole base keymap is written through the gated path (auto-backup, fresh read, ' +
+      'echo check, read-back verify). Afterwards press each right-side key in the test box: ' +
+      PROBE_PRESS_ORDER + '. Restore original keymap puts everything back exactly. Proceed?')) {
+    plog('Probe write cancelled; nothing written.'); return;
+  }
+  const candidates = probeState.candidates;
+  const done = await gatedTableWrite({
+    cmd: 0x22, readCmd: 0x12, label: 'Base keymap',
+    buildAfter: (before) => P.buildProbeKeymap(before, candidates),
+    compare: P.compareKeymapReadback,
+    summarise: () => 'Right-side slot probe:\n' + list,
+  });
+  if (done) {
+    probeState.active = true; probeState.restored = false;
+    saveProbe(); renderProbe(); refreshButtons();
+    plog('Probe F-keys written and read-back VERIFIED. Click the key test box and press, one at a time: ' +
+      PROBE_PRESS_ORDER + '. Each arrival is recorded below; then Restore original keymap.');
+    $('keyTest').focus();
+  } else {
+    plog('Probe write did not complete — see log. If a write landed, Restore original keymap in the probe area puts the scanned table back.');
+    // A landed-but-unverified write still needs the restore path + banner.
+    if (originals['Base keymap']) { probeState.active = true; saveProbe(); renderProbe(); refreshButtons(); }
+  }
+});
+$('probeRestore').addEventListener('click', async () => {
+  if (!probeState || !probeState.active) return;
+  const original = Uint8Array.from(probeState.original);
+  const done = await gatedTableWrite({
+    cmd: 0x22, readCmd: 0x12, label: 'Base keymap',
+    buildAfter: () => Uint8Array.from(original),
+    compare: P.compareKeymapReadback,
+    summarise: (b, a, d) => 'Restore original keymap from before the right-side slot probe (' +
+      d.length + ' slots differ from current).',
+  });
+  if (done) {
+    probeState.active = false; probeState.restored = true;
+    if (!probeState.hadOriginalBefore) delete originals['Base keymap'];
+    saveProbe(); renderProbe(); refreshButtons();
+    plog('Probe restore VERIFIED — original keymap is back; keys behave normally again. ' +
+      'Copy the probe result and share it to pin the right-side slots.');
+    $('loadKeymap').click();
+  } else plog('Probe restore did not complete — probe is still marked ACTIVE. See log; do not assume keys are back.');
+});
+$('probeCopy').addEventListener('click', () => {
+  if (probeState) copyText(P.formatProbeResult(probeState), 'probe result');
+});
+
 // ---------- remapping ----------
 function keymapLabel() { return keymapState.layer === 'base' ? 'Base keymap' : 'Fn keymap'; }
 function keymapCmds() { return keymapState.layer === 'base' ? { cmd: 0x22, readCmd: 0x12 } : { cmd: 0x26, readCmd: 0x16 }; }
+function syncAssignPicker(key) {
+  // Show the key's current assignment in the picker so picking the same
+  // value again is a no-op and any change is a real change.
+  if (!keymapState.loaded) return;
+  const slot = L.slotFor(key);
+  const cur = keymapState.loaded.slice(slot * 4, slot * 4 + 4);
+  const idx = P.ASSIGNMENTS.findIndex((a) => a.entry.every((v, i) => v === cur[i]));
+  if (idx >= 0) $('assignSel').value = String(idx);
+}
 function selectKey(key, btn) {
   keymapState.selected = key;
   for (const k of boardButtons.keyboard.values()) k.classList.remove('selected');
@@ -622,9 +904,20 @@ function selectKey(key, btn) {
   if (keymapState.loaded) current = P.describeEntry(keymapState.loaded.slice(slot * 4, slot * 4 + 4)) +
     ' [' + P.toHex(keymapState.loaded.slice(slot * 4, slot * 4 + 4)) + ']';
   const staged = keymapState.staged.get(key.id);
-  $('selectedKey').textContent = key.label + ' · slot ' + slot + (key.protected ? ' · PROTECTED (cannot reassign)' : '') +
-    ' · current: ' + current + (staged ? ' · staged: ' + P.describeEntry(staged.entry) : '');
+  $('selectedKey').textContent = developerMode
+    ? key.label + ' · slot ' + slot + (key.protected ? ' · PROTECTED (cannot reassign)' : '') +
+      ' · current: ' + current + (staged ? ' · staged: ' + P.describeEntry(staged.entry) : '')
+    : key.protected
+      ? key.label + ' — this key can\'t be changed.'
+      : key.label + (keymapState.loaded
+          ? ' currently does: ' + P.describeEntry(keymapState.loaded.slice(slot * 4, slot * 4 + 4)) +
+            '. Choose a new option below, then Apply.'
+          : ' — connect the keyboard, then choose what this key does below.');
+  syncAssignPicker(key);
+  if (!developerMode && !key.protected) openPicker(key); else closePicker();
   refreshButtons();
+  // Normal mode has no Load button: fetch the keymap on first select.
+  if (!keymapState.loaded && cmdDevice) loadKeymapFromKeyboard();
 }
 function renderStaged() {
   const items = [...keymapState.staged.values()];
@@ -651,8 +944,9 @@ $('stageDefault').addEventListener('click', () => {
 $('layerSel').addEventListener('change', () => {
   keymapState.layer = $('layerSel').value;
   keymapState.loaded = null; keymapState.staged.clear(); renderStaged(); refreshButtons();
+  if (cmdDevice) loadKeymapFromKeyboard();
 });
-$('loadKeymap').addEventListener('click', async () => {
+async function loadKeymapFromKeyboard() {
   const { readCmd } = keymapCmds();
   keymapState.loaded = await readBlock(readCmd, 512, keymapLabel().toLowerCase(), true);
   if (keymapState.loaded) {
@@ -663,7 +957,139 @@ $('loadKeymap').addEventListener('click', async () => {
       if (btn) btn.querySelector('.ksub').textContent =
         P.describeEntry(keymapState.loaded.slice(slot * 4, slot * 4 + 4)).slice(0, 14);
     }
+    if (keymapState.selected) {
+      syncAssignPicker(keymapState.selected);
+      const btn = keyButton('keyboard', keymapState.selected.id);
+      if (btn) selectKey(keymapState.selected, btn);
+    }
   }
+  return keymapState.loaded;
+}
+$('loadKeymap').addEventListener('click', loadKeymapFromKeyboard);
+// Assignment picker (normal mode): click a key on the board -> this
+// panel opens with every assignable option as a button, grouped ->
+// select one (highlighted) -> big Apply writes it immediately through
+// the same gated path as ever (auto-backup, fresh read, echo check,
+// read-back verify, busy lock), with no Stage step and no confirm
+// dialog. Developer mode keeps the dropdown + staged flow instead.
+function pickerGroupOf(a) {
+  if (/^[A-Z]$/.test(a.name)) return 'Letters';
+  if (/^F\d+$/.test(a.name)) return 'F-keys';
+  if (a.group === 'Media / Consumer') return 'Media';
+  if (a.group === 'Mouse') return 'Mouse';
+  if (a.group === 'Macros') return 'Macros';
+  if (a.group === 'Special') return 'Special';
+  if (/^Numpad|^Num Lock/.test(a.name)) return 'Numpad';
+  if (/^(Left|Right) (Ctrl|Shift|Alt|Win)$/.test(a.name)) return 'Modifiers';
+  if (/^[`0-9\-=]/.test(a.name)) return 'Numbers';
+  if (/^[\[\]\\;',./]/.test(a.name)) return 'Punctuation';
+  return 'Navigation & editing';
+}
+const PICKER_GROUPS = ['Letters', 'Numbers', 'Punctuation', 'F-keys',
+  'Navigation & editing', 'Modifiers', 'Numpad', 'Media', 'Mouse', 'Macros', 'Special'];
+function currentAssignmentIndex(key) {
+  if (!keymapState.loaded) return null;
+  const slot = L.slotFor(key);
+  const cur = keymapState.loaded.slice(slot * 4, slot * 4 + 4);
+  const idx = P.ASSIGNMENTS.findIndex((a) => a.entry.every((v, i) => v === cur[i]));
+  return idx >= 0 ? idx : null;
+}
+function renderPicker() {
+  const wrap = $('pickerGroups');
+  wrap.innerHTML = '';
+  const query = ($('pickerSearch').value || '').trim().toLowerCase();
+  for (const group of PICKER_GROUPS) {
+    const items = P.ASSIGNMENTS.map((a, i) => ({ a, i }))
+      .filter(({ a }) => pickerGroupOf(a) === group &&
+        (!query || a.name.toLowerCase().includes(query)));
+    if (!items.length) continue;
+    const section = document.createElement('div');
+    section.className = 'picker-group';
+    const h = document.createElement('h4'); h.textContent = group; section.appendChild(h);
+    const grid = document.createElement('div'); grid.className = 'picker-grid';
+    for (const { a, i } of items) {
+      const b = document.createElement('button');
+      b.className = 'picker-opt' + (i === pickerChoice ? ' selected' : '');
+      b.textContent = a.name;
+      b.dataset.assignIndex = String(i);
+      b.addEventListener('click', () => {
+        pickerChoice = i;
+        for (const el of wrap.querySelectorAll('.picker-opt'))
+          el.classList.toggle('selected', Number(el.dataset.assignIndex) === i);
+        $('pickerChoice').textContent = keymapState.selected
+          ? keymapState.selected.label + ' → ' + a.name : '';
+        refreshButtons();
+      });
+      grid.appendChild(b);
+    }
+    section.appendChild(grid);
+    wrap.appendChild(section);
+  }
+  if (!wrap.children.length) {
+    const p = document.createElement('p');
+    p.className = 'hint'; p.textContent = 'No options match that search.';
+    wrap.appendChild(p);
+  }
+}
+function openPicker(key) {
+  pickerChoice = currentAssignmentIndex(key);
+  $('pickerTitle').textContent = key.label + ' — choose what this key does';
+  $('pickerCurrent').textContent = keymapState.loaded
+    ? 'Currently: ' + P.describeEntry(keymapState.loaded.slice(L.slotFor(key) * 4, L.slotFor(key) * 4 + 4)) +
+      '. Pick an option, then Apply.'
+    : 'Connect the keyboard to see and change what this key does.';
+  $('pickerChoice').textContent = pickerChoice != null
+    ? key.label + ' → ' + P.ASSIGNMENTS[pickerChoice].name : '';
+  $('assignPicker').classList.remove('hidden');
+  renderPicker();
+  refreshButtons();
+}
+function closePicker() {
+  const panel = $('assignPicker');
+  if (panel) panel.classList.add('hidden');
+}
+$('pickerCancel').addEventListener('click', () => {
+  closePicker();
+  $('remapStatus').textContent = '';
+});
+$('pickerSearch').addEventListener('input', renderPicker);
+$('pickerApply').addEventListener('click', async () => {
+  const key = keymapState.selected;
+  const status = $('remapStatus');
+  if (!key || pickerChoice == null) return;
+  if (key.protected) { status.textContent = key.label + ' can\'t be changed.'; closePicker(); return; }
+  const choice = P.ASSIGNMENTS[pickerChoice];
+  if (!cmdDevice) { status.textContent = 'Connect the keyboard first — nothing was changed.'; return; }
+  if (!writeGateOpen) { status.textContent = 'Writing is paused after an earlier mismatch. Reconnect the keyboard and try again.'; return; }
+  if (!slotGateOpen()) { status.textContent = 'Remapping is locked for this keyboard until its layout is verified (Developer mode).'; return; }
+  if (writeBusy) { status.textContent = 'One moment — a change is still being written.'; return; }
+  const { cmd, readCmd } = keymapCmds();
+  status.textContent = 'Applying ' + key.label + ' → ' + choice.name + '…';
+  const done = await gatedTableWrite({
+    cmd, readCmd, label: keymapLabel(), skipConfirm: true,
+    buildAfter: (before) => {
+      const after = Uint8Array.from(before);
+      after.set(choice.entry, L.slotFor(key) * 4);
+      P.assertKeymapWriteSafe(before, after);
+      return after;
+    },
+    compare: P.compareKeymapReadback,
+    summarise: () => key.label + ' → ' + choice.name,
+  });
+  await loadKeymapFromKeyboard(); // labels/picker reflect what the keyboard holds
+  if (done) {
+    status.textContent = '✅ ' + key.label + ' → ' + choice.name + ' applied.';
+    closePicker();
+  } else {
+    status.textContent = '❌ ' + key.label + ' → ' + choice.name +
+      ' didn\'t apply — the key is unchanged. ' +
+      (writeGateOpen ? 'Try again.' : 'Reconnect the keyboard and try again.');
+    // Keep the picker open with the chosen option still highlighted.
+    pickerChoice = P.ASSIGNMENTS.indexOf(choice);
+    renderPicker();
+    $('pickerChoice').textContent = key.label + ' → ' + choice.name;
+  }
+  refreshButtons();
 });
 $('applyKeymap').addEventListener('click', async () => {
   if (!slotGateOpen()) { plog('Remap locked until slot map verified (4 anchors).'); return; }
@@ -684,7 +1110,14 @@ $('applyKeymap').addEventListener('click', async () => {
 });
 $('restoreKeymap').addEventListener('click', async () => {
   const { cmd, readCmd } = keymapCmds();
-  if (await restoreTable(keymapLabel(), cmd, readCmd)) $('loadKeymap').click();
+  // Single click in normal mode; Developer mode keeps the confirm.
+  const done = await restoreTable(keymapLabel(), cmd, readCmd, { skipConfirm: !developerMode });
+  if (done) {
+    $('remapStatus').textContent = '✅ Original key assignments restored.';
+    await loadKeymapFromKeyboard();
+  } else if (!developerMode && originals[keymapLabel()]) {
+    $('remapStatus').textContent = '❌ Restore didn\'t finish — reconnect the keyboard and try again.';
+  }
 });
 $('defaultKeymap').addEventListener('click', async () => {
   if (!slotGateOpen()) { plog('Remap locked until slot map verified.'); return; }
@@ -714,22 +1147,28 @@ function loadEffectControls(b) {
   $('color').value = '#' + [b[1], b[2], b[3]].map((v) => v.toString(16).padStart(2, '0')).join('');
   $('color2').value = '#' + [b[5], b[6], b[7]].map((v) => v.toString(16).padStart(2, '0')).join('');
   $('rainbow').checked = !!b[8];
-  $('brightness').value = Math.min(b[9], 6); $('brightnessVal').textContent = b[9];
-  $('speed').value = Math.min(b[10], 5); $('speedVal').textContent = b[10];
+  $('brightness').value = Math.min(b[9], 6); $('brightnessVal').textContent = $('brightness').value;
+  $('speed').value = Math.min(b[10], 5); $('speedVal').textContent = $('speed').value;
   $('direction').value = String(Math.min(b[11], 3));
 }
-$('brightness').addEventListener('input', () => $('brightnessVal').textContent = $('brightness').value);
-$('speed').addEventListener('input', () => $('speedVal').textContent = $('speed').value);
-$('readEffect').addEventListener('click', async () => {
+function syncSliderLabel(id) { $(id + 'Val').textContent = $(id).value; }
+$('brightness').addEventListener('input', () => syncSliderLabel('brightness'));
+$('speed').addEventListener('input', () => syncSliderLabel('speed'));
+async function loadLightingFromKeyboard() {
+  if (!cmdDevice) return;
   const cur = await readBlock(0x13, 16, 'lighting-effect', true);
-  if (!cur) { $('lightingStatus').textContent = 'Effect read failed — see log.'; return; }
+  if (!cur) { if (developerMode) $('lightingStatus').textContent = 'Effect read failed — see log.'; return; }
+  lightingLoaded = true;
   loadEffectControls(cur);
-  $('lightingStatus').textContent = 'Current: ' + effectSummary(cur) + ' [' + bytesHex(cur) + ']';
-});
+  $('lightingStatus').textContent = developerMode
+    ? 'Current: ' + effectSummary(cur) + ' [' + bytesHex(cur) + ']'
+    : 'Current effect loaded.';
+}
+$('readEffect').addEventListener('click', loadLightingFromKeyboard);
 async function applyEffectChanges(changes, label, opts = {}) {
   return gatedTableWrite({
     cmd: 0x23, readCmd: 0x13, label: 'Lighting',
-    skipBackup: !!opts.skipBackup, softReadback: !!opts.softReadback,
+    skipBackup: !!opts.skipBackup, softReadback: !!opts.softReadback, skipConfirm: !!opts.skipConfirm,
     buildAfter: (before) => P.buildEffectBytes(before, changes),
     compare: (w, r) => P.compareEffectReadback(w, r),
     summarise: (before, after) => 'Before: ' + effectSummary(before) + '\nAfter:  ' + effectSummary(after) +
@@ -744,11 +1183,14 @@ $('applyLighting').addEventListener('click', async () => {
     color2: [parseInt($('color2').value.slice(1, 3), 16), parseInt($('color2').value.slice(3, 5), 16), parseInt($('color2').value.slice(5, 7), 16)],
     rainbow: $('rainbow').checked, brightness: Number($('brightness').value),
     speed: Number($('speed').value), direction: Number($('direction').value),
-  }, 'Apply lighting');
-  if (done) $('lightingStatus').textContent = 'Lighting applied and verified. Restore original is available.';
+  }, 'Apply lighting', { skipConfirm: !developerMode });
+  if (done) { lightingLoaded = true; $('lightingStatus').textContent = '✅ Lighting applied.'; }
 });
 $('restoreLighting').addEventListener('click', async () => {
-  if (await restoreTable('Lighting', 0x23, 0x13)) $('readEffect').click();
+  if (await restoreTable('Lighting', 0x23, 0x13, { skipConfirm: !developerMode })) {
+    lightingLoaded = false; await loadLightingFromKeyboard();
+    if (!developerMode) $('lightingStatus').textContent = '✅ Original lighting restored.';
+  }
 });
 $('livePreview').addEventListener('click', async () => {
   if (!cmdDevice) return;
@@ -835,13 +1277,85 @@ function setCanvasFromKeyIds(colorsByKeyId, statusText) {
   $('perKeyStatus').textContent = statusText;
   refreshButtons();
 }
-$('applyPreset').addEventListener('click', () => {
+// Custom presets: the user's own saved designs (localStorage
+// 'ak820.designs', unchanged key/shape so existing saves keep working)
+// are first-class presets in the same dropdown, under "My presets".
+const CUSTOM_PRESET_PREFIX = 'custom:';
+function customPresetValue(name) { return CUSTOM_PRESET_PREFIX + encodeURIComponent(name); }
+function selectedCustomPreset() {
+  const v = $('presetSel').value || '';
+  if (!v.startsWith(CUSTOM_PRESET_PREFIX)) return null;
+  const name = decodeURIComponent(v.slice(CUSTOM_PRESET_PREFIX.length));
+  return loadJSONArray('ak820.designs').find((d) => d.name === name) || null;
+}
+function renderPresetOptions(keepValue) {
+  const sel = $('presetSel');
+  const current = keepValue !== undefined ? keepValue : sel.value;
+  sel.innerHTML = '';
+  const builtIn = document.createElement('optgroup'); builtIn.label = 'Built-in presets';
+  for (const preset of D.PRESETS) {
+    const o = document.createElement('option'); o.value = preset.id; o.textContent = preset.name;
+    builtIn.appendChild(o);
+  }
+  sel.appendChild(builtIn);
+  const mine = loadJSONArray('ak820.designs');
+  if (mine.length) {
+    const group = document.createElement('optgroup'); group.label = 'My presets';
+    for (const saved of mine) {
+      const o = document.createElement('option');
+      o.value = customPresetValue(saved.name || 'Untitled design');
+      o.textContent = saved.name || 'Untitled design';
+      group.appendChild(o);
+    }
+    sel.appendChild(group);
+  }
+  const values = [];
+  for (const g of sel.children) for (const o of g.children || []) values.push(o.value);
+  sel.value = values.includes(current) ? current : (D.PRESETS[0] ? D.PRESETS[0].id : '');
+  refreshDeletePreset();
+}
+function refreshDeletePreset() {
+  const btn = $('deletePreset');
+  if (btn) btn.disabled = !selectedCustomPreset();
+}
+$('presetSel').addEventListener('change', () => { refreshDeletePreset(); loadSelectedPreset(); });
+$('deletePreset').addEventListener('click', () => {
+  const saved = selectedCustomPreset();
+  if (!saved) return;
+  if (!window.confirm('Delete your preset "' + saved.name + '"? This cannot be undone.')) return;
+  saveJSON('ak820.designs', loadJSONArray('ak820.designs').filter((d) => d.name !== saved.name));
+  renderDesigns();
+  $('perKeyStatus').textContent = 'Preset "' + saved.name + '" deleted.';
+});
+// Selecting a preset loads it onto the canvas immediately (preview);
+// "Set preset on keyboard" loads AND applies in one click. Previously
+// selecting did nothing and a separate Load + top Apply were needed,
+// which read as "preset set doesn't work" (user report 2026-12-24).
+function loadSelectedPreset() {
+  const saved = selectedCustomPreset();
+  if (saved) {
+    try {
+      loadDesignOntoCanvas(saved);
+      $('perKeyStatus').textContent = 'My preset "' + saved.name + '" on canvas.' +
+        (cmdDevice ? ' Click Set preset on keyboard, or tweak keys then Apply.' : ' Connect the keyboard, then Set preset on keyboard.');
+      plog('Custom per-key preset loaded onto canvas: ' + saved.name + ' (nothing written yet).');
+      return saved.name;
+    } catch (e) { $('perKeyStatus').textContent = 'Preset load failed: ' + e.message; return null; }
+  }
   const preset = D.presetById($('presetSel').value);
-  if (!preset) return;
+  if (!preset) return null;
   const design = D.buildPreset(preset.id, L.KEYS, { width: L.boardWidth, height: L.boardHeight });
-  setCanvasFromKeyIds(design, 'Preset "' + preset.name + '" on canvas. Tweak any keys, then Apply per-key colours' +
-    (cmdDevice ? '.' : ' (connect the keyboard first).'));
+  setCanvasFromKeyIds(design, 'Preset "' + preset.name + '" on canvas.' +
+    (cmdDevice ? ' Click Set preset on keyboard, or tweak keys then Apply.' : ' Connect the keyboard, then Set preset on keyboard.'));
   plog('Per-key preset loaded onto canvas: ' + preset.name + ' (nothing written yet).');
+  return preset.name;
+}
+$('applyPreset').addEventListener('click', async () => {
+  const name = loadSelectedPreset();
+  if (!name) return;
+  if (!cmdDevice) return; // canvas loaded; status already says connect first
+  const ok = await applyPerKeyCanvas(!developerMode);
+  if (ok) $('perKeyStatus').textContent = '✅ Preset "' + name + '" set on keyboard.';
 });
 // Saved designs: localStorage, keyed by layout key id (slot-independent).
 function loadDesignOntoCanvas(saved) {
@@ -851,7 +1365,7 @@ function loadDesignOntoCanvas(saved) {
 }
 function renderDesigns() {
   const designs = loadJSONArray('ak820.designs');
-  $('designList').innerHTML = designs.length ? '' : '<p class="hint">No saved designs yet — paint something and Save design.</p>';
+  $('designList').innerHTML = designs.length ? '' : '<p class="hint">No saved presets yet — paint something, name it, and Save as preset.</p>';
   designs.forEach((saved) => {
     const div = document.createElement('div');
     div.className = 'design';
@@ -863,24 +1377,16 @@ function renderDesigns() {
       try { loadDesignOntoCanvas(saved); }
       catch (e) { $('perKeyStatus').textContent = 'Design load failed: ' + e.message; }
     });
-    const apply = document.createElement('button');
-    apply.textContent = 'Apply to keyboard…';
-    apply.className = 'primary';
-    apply.dataset.designApply = '1';
-    apply.addEventListener('click', async () => {
-      try { loadDesignOntoCanvas(saved); }
-      catch (e) { $('perKeyStatus').textContent = 'Design load failed: ' + e.message; return; }
-      await applyPerKeyCanvas();
-    });
     const del = document.createElement('button'); del.textContent = 'Delete';
     del.addEventListener('click', () => {
       const list = loadJSONArray('ak820.designs')
         .filter((d) => !(d.name === saved.name && d.createdAt === saved.createdAt));
       saveJSON('ak820.designs', list); renderDesigns(); refreshButtons();
     });
-    div.append(load, apply, del);
+    div.append(load, del);
     $('designList').appendChild(div);
   });
+  renderPresetOptions();
   refreshButtons();
 }
 $('saveDesign').addEventListener('click', () => {
@@ -890,18 +1396,29 @@ $('saveDesign').addEventListener('click', () => {
     if (key.kind === 'key' && rgb) byKeyId[key.id] = rgb;
   }
   if (!Object.keys(byKeyId).length) { $('perKeyStatus').textContent = 'Canvas is empty — paint or load a preset before saving.'; return; }
+  if (!$('designName').value.trim()) {
+    $('perKeyStatus').textContent = 'Give your preset a name first, then Save as preset.';
+    $('designName').focus();
+    return;
+  }
   const design = D.serializeDesign($('designName').value, byKeyId);
   const list = loadJSONArray('ak820.designs');
   const existing = list.findIndex((d) => d.name === design.name);
-  if (existing >= 0) list[existing] = design; else list.unshift(design);
-  if (!saveJSON('ak820.designs', list)) {
-    $('perKeyStatus').textContent = 'Design could not be saved (storage full?) — see log.';
+  if (existing >= 0 && !window.confirm('You already have a preset named "' + design.name + '". Replace it with the current canvas?')) {
+    $('perKeyStatus').textContent = 'Preset "' + design.name + '" kept as it was — pick a different name to save a new one.';
     return;
   }
-  $('designName').value = design.name; // keep name so re-save updates this design
-  $('perKeyStatus').textContent = 'Design "' + design.name + '" saved' + (existing >= 0 ? ' (replaced previous).' : '.') +
-    ' Use its Apply button below, or Apply per-key colours above.';
+  if (existing >= 0) list[existing] = design; else list.unshift(design);
+  if (!saveJSON('ak820.designs', list)) {
+    $('perKeyStatus').textContent = 'Preset could not be saved (storage full?) — see log.';
+    return;
+  }
+  $('designName').value = design.name; // keep name so re-save updates this preset
+  $('perKeyStatus').textContent = 'Preset "' + design.name + '" saved' + (existing >= 0 ? ' (replaced previous).' : '.') +
+    ' Find it under "My presets" in the Preset list above.';
+  ['brightness', 'speed', 'musicGain'].forEach(syncSliderLabel);
   renderDesigns();
+  renderPresetOptions(customPresetValue(design.name));
 });
 $('loadPerKey').addEventListener('click', async () => {
   const data = await readBlock(0x14, 512, 'per-key-colors', true);
@@ -909,7 +1426,7 @@ $('loadPerKey').addEventListener('click', async () => {
   perKeyState.colors = P.parseColorTableFull(data);
   perKeyState.loaded = true;
   renderPerKey();
-  $('perKeyStatus').textContent = 'Loaded: ' + P.parseColorTable(data).litEntries + ' lit entries. Paint, then Apply.';
+  $('perKeyStatus').textContent = developerMode ? 'Loaded: ' + P.parseColorTable(data).litEntries + ' lit entries. Paint, then Apply.' : 'Loaded from keyboard. Paint, then Apply.';
   refreshButtons();
 });
 $('fillAll').addEventListener('click', () => {
@@ -922,18 +1439,12 @@ $('clearAll').addEventListener('click', () => {
   renderPerKey();
   refreshButtons();
 });
-$('rainbowFill').addEventListener('click', () => {
-  L.KEYS.filter((k) => k.kind === 'key').forEach((key, i, arr) => {
-    perKeyState.colors[L.slotFor(key)] = D.hslToRgb((i / arr.length) * 360, 1, 0.55);
-  });
-  perKeyState.loaded = true; renderPerKey(); refreshButtons();
-});
-async function applyPerKeyCanvas() {
+async function applyPerKeyCanvas(skipConfirm) {
   if (!cmdDevice) { $('perKeyStatus').textContent = 'Connect the keyboard first, then Apply.'; return false; }
   if (!writeGateOpen) { $('perKeyStatus').textContent = 'Write gate closed — reconnect and re-read first, then Apply.'; return false; }
   const table = P.buildColorTable(perKeyState.colors);
   const done = await gatedTableWrite({
-    cmd: 0x24, readCmd: 0x14, label: 'Per-key colours',
+    cmd: 0x24, readCmd: 0x14, label: 'Per-key colours', skipConfirm: !!skipConfirm,
     buildAfter: () => table,
     compare: P.compareTableReadback,
     summarise: (b, a, d) => 'Write per-key colour table (' + d.length + ' slots change), then switch effect to per-key mode (written 128, reads back 20 on this firmware).',
@@ -944,7 +1455,7 @@ async function applyPerKeyCanvas() {
     // read-back: firmware normalises mode 128 -> 20 (2026-12-23), and
     // any remaining difference must not brick Apply.
     const eff = await applyEffectChanges({ mode: 0x80 }, 'Per-key mode',
-      { skipBackup: true, softReadback: true });
+      { skipBackup: true, softReadback: true, skipConfirm: !!skipConfirm });
     $('perKeyStatus').textContent = eff
       ? 'Per-key colours applied, verified, and switched to per-key mode.'
       : 'Colours stored and verified, but effect mode switch was not verified — see log. Apply again to retry the switch.';
@@ -954,16 +1465,16 @@ async function applyPerKeyCanvas() {
   refreshButtons();
   return false;
 }
-$('applyPerKey').addEventListener('click', applyPerKeyCanvas);
+$('applyPerKey').addEventListener('click', () => applyPerKeyCanvas(!developerMode));
 $('restorePerKey').addEventListener('click', async () => {
-  if (await restoreTable('Per-key colours', 0x24, 0x14)) $('loadPerKey').click();
+  if (await restoreTable('Per-key colours', 0x24, 0x14, { skipConfirm: !developerMode })) { $('loadPerKey').click(); if (!developerMode) $('perKeyStatus').textContent = '✅ Original colours restored.'; }
 });
 
 // ---------- screen / clock ----------
 async function syncClock(auto) {
   if (!cmdDevice || !writeGateOpen || writeBusy) return;
   const now = new Date();
-  if (!auto && !window.confirm('Sync keyboard clock to ' + now.toLocaleString() + '?' + (isDongle() ? ' (over the 2.4GHz dongle, FF80)' : '') + '\n\nCmd 34, echo-checked only — there is no clock read-back, so verify on the keyboard screen.')) return;
+  if (!auto && developerMode && !window.confirm('Sync keyboard clock to ' + now.toLocaleString() + '?' + (isDongle() ? ' (over the 2.4GHz dongle, FF80)' : '') + '\n\nCmd 34, echo-checked only — there is no clock read-back, so verify on the keyboard screen.')) return;
   const wait = settleRemaining(); if (wait > 0) await sleep(wait);
   if (!auto) await autoBackup('clock sync');
   const bytes = P.buildClockBytes(now);
@@ -973,9 +1484,7 @@ async function syncClock(auto) {
     (b) => b[0] === 0x55 && b[1] === 0x34, 1500, isDongle() ? 1 : 3);
   if (isDongle() && reply) plog('DONGLE WRITE clock echo ' + bytesHex(reply));
   const ok = reply && P.verifyTransportWriteEcho(reply, 0x34, 0, bytes, transportKind());
-  $('clockStatus').textContent = ok
-    ? 'Clock sync sent ' + now.toLocaleTimeString() + ', echo MATCH. Verify on the keyboard screen (no read-back exists).'
-    : 'Clock sync echo mismatch/timeout — gate closed.';
+  $('clockStatus').textContent = ok ? '✅ Synced' : '❌ Sync failed';
   plog('Clock sync ' + (ok ? 'echo MATCH' : 'FAILED'));
   if (!ok) setGate(false, 'clock echo mismatch.');
 }
@@ -1053,7 +1562,7 @@ function drawRgb565Preview(frame, w, h) {
   ctx.putImageData(img, 0, 0);
 }
 async function uploadScreenFrames(rawFrames, w, h, delayMs, label, warnings) {
-  if (isDongle()) { $('screenStatus').textContent = 'Screen image/GIF upload is wired-only: it needs the FF67 channel, which the 2.4GHz dongle does not expose. Plug in USB-C. (Clock sync above works over the dongle.)'; plog('Screen upload refused on dongle (FF67 absent).'); return; }
+  if (isDongle()) { $('screenStatus').textContent = '❌ Plug in USB-C to upload.'; plog('Screen upload refused on dongle (FF67 absent).'); return; }
   if (!screenDevice) { $('screenStatus').textContent = 'Connect the keyboard (FF67) first.'; return; }
   const { frames, duplicated } = P.prepareScreenFrames(rawFrames.slice(0, 140));
   if (duplicated) plog('Single still frame duplicated to 2 identical frames so header byte 1 is a non-zero duration (1-frame header [01 00 FF…] rendered black on 2026-12-23).');
@@ -1065,7 +1574,7 @@ async function uploadScreenFrames(rawFrames, w, h, delayMs, label, warnings) {
     P.toHex(header) + ', first frame ' + blackPct + '% near-black.');
   const warnText = (warnings || []).concat(blackPct >= 99
     ? ['WARNING: the first frame is ' + blackPct + '% near-black as encoded — it will look black on the panel even if the upload works. Check the preview.'] : []);
-  const ok = window.confirm('EXPERIMENTAL screen upload: ' + label + '\n' + frames.length + ' frame(s) at ' + w + '×' + h +
+  const ok = !developerMode || window.confirm('EXPERIMENTAL screen upload: ' + label + '\n' + frames.length + ' frame(s) at ' + w + '×' + h +
     ', ' + packets.length + ' packets over FF67.' +
     (warnText.length ? '\n\n' + warnText.join('\n') : '') +
     '\n\nGeometry is unverified on this model. This may replace the factory screen animation; ' +
@@ -1118,6 +1627,7 @@ async function prepareScreenFile(file) {
   if (isGif && totalFrames === 1) info += ' ⚠ This GIF has only 1 frame — it will upload as a still image.';
   if (blackPct >= 99) info += ' ⚠ First frame is ' + blackPct + '% near-black — it will look black on the panel.';
   $('screenInfo').textContent = info;
+  refreshButtons();
   // Animated preview at native delays (capped for sanity).
   if (screenPreviewTimer) { clearInterval(screenPreviewTimer); screenPreviewTimer = null; }
   let idx = 0;
@@ -1136,6 +1646,18 @@ $('screenFile').addEventListener('change', async () => {
   try { await prepareScreenFile(file); }
   catch (e) { $('screenInfo').textContent = 'Could not decode that file: ' + e.message; }
 });
+function clearScreenSelection() {
+  screenDecoded = null;
+  if (screenPreviewTimer) { clearInterval(screenPreviewTimer); screenPreviewTimer = null; }
+  $('screenFile').value = '';
+  $('screenInfo').textContent = 'No file chosen yet.';
+  $('screenStatus').textContent = '';
+  const canvas = $('screenPreview');
+  const ctx = canvas.getContext && canvas.getContext('2d');
+  if (ctx) { ctx.fillStyle = '#000'; ctx.fillRect(0, 0, canvas.width, canvas.height); }
+  refreshButtons();
+}
+$('clearScreenFile').addEventListener('click', clearScreenSelection);
 $('screenGeom').addEventListener('change', async () => {
   if (screenDecoded) { try { await prepareScreenFile(screenDecoded.file); } catch (e) { /* keep old preview */ } }
 });
@@ -1183,14 +1705,15 @@ function renderProfiles() {
     div.className = 'profile';
     div.innerHTML = '<strong></strong> <span class="hint"></span>';
     div.querySelector('strong').textContent = prof.name;
-    div.querySelector('span').textContent = new Date(prof.createdAt).toLocaleString() + ' · ' + Object.keys(prof.blocks).join(', ');
-    const apply = document.createElement('button'); apply.textContent = 'Apply profile…';
+    div.querySelector('span').textContent = new Date(prof.createdAt).toLocaleString() + (developerMode ? ' · ' + Object.keys(prof.blocks).join(', ') : '');
+    const apply = document.createElement('button'); apply.textContent = 'Apply profile';
     apply.dataset.profileApply = '1';
     apply.addEventListener('click', () => applyProfile(prof));
     const exp = document.createElement('button'); exp.textContent = 'Export';
     exp.addEventListener('click', () => downloadJSON(prof.name.replace(/[^\w-]+/g, '_') + '.json', prof));
     const del = document.createElement('button'); del.textContent = 'Delete';
     del.addEventListener('click', () => {
+      if (!window.confirm('Delete profile "' + prof.name + '"?')) return;
       const list = loadJSONArray('ak820.profiles'); list.splice(idx, 1);
       saveJSON('ak820.profiles', list); renderProfiles();
     });
@@ -1202,7 +1725,7 @@ function renderProfiles() {
   backups.forEach((prof, idx) => {
     const div = document.createElement('div');
     div.textContent = prof.name + ' · ' + new Date(prof.createdAt).toLocaleString() + ' ';
-    const restore = document.createElement('button'); restore.textContent = 'Restore backup…';
+    const restore = document.createElement('button'); restore.textContent = 'Restore backup';
     restore.dataset.profileApply = '1';
     restore.addEventListener('click', () => applyProfile(prof));
     div.appendChild(restore);
@@ -1243,8 +1766,11 @@ $('importProfile').addEventListener('change', async () => {
 async function applyProfile(prof) {
   let parsed;
   try { parsed = P.parseProfile(prof); } catch (e) { plog('Profile invalid: ' + e.message); return; }
-  if (!window.confirm('Apply profile "' + parsed.name + '"?\n\nBlocks: ' + Object.keys(parsed.blocks).join(', ') +
-    '\nEach block is written through the gated verified path. Keymap blocks require slot-map verification.')) return;
+  const applyMsg = developerMode
+    ? 'Apply profile "' + parsed.name + '"?\n\nBlocks: ' + Object.keys(parsed.blocks).join(', ') +
+      '\nEach block is written through the gated verified path. Keymap blocks require slot-map verification.'
+    : 'Apply profile "' + parsed.name + '"? This replaces your current keyboard setup. A backup is saved first.';
+  if (!window.confirm(applyMsg)) return;
   await autoBackup('before profile ' + parsed.name);
   const jobs = [
     ['baseKeymap', 0x22, 0x12, 'Base keymap', P.compareKeymapReadback, true],
@@ -1259,7 +1785,7 @@ async function applyProfile(prof) {
     if (needsSlotGate && !slotGateOpen()) { plog('Skipping ' + label + ': slot map not verified yet.'); continue; }
     const target = parsed.blocks[key];
     const done = await gatedTableWrite({
-      cmd, readCmd, label, skipBackup: true, sizeOverride: target.length,
+      cmd, readCmd, label, skipBackup: true, skipConfirm: !developerMode, sizeOverride: target.length,
       buildAfter: (before) => {
         const after = Uint8Array.from(target);
         if (cmd === 0x22 || cmd === 0x26) {
@@ -1276,196 +1802,6 @@ async function applyProfile(prof) {
   }
   plog('Profile applied: ' + parsed.name);
 }
-
-// ---------- light-bar calibration (READ-ONLY) ----------
-// The bar's app command is undocumented, so this writes NOTHING for
-// the bar. Round 1 (v1.4.0, 2026-12-23) captured system-options (0x11)
-// + lighting-effect (0x13) over 7 Fn+Enter steps: no byte changed, so
-// the bar state is not in those two blocks. Round 2 (v1.4.1) captures
-// EVERY documented read block (P.READ_BLOCKS, the read allowlist)
-// before/after one Fn+Enter press and diffs them all. A block whose
-// read fails is marked missing and skipped, never diffed against
-// nothing. See docs/light-bar.md.
-const LIGHT_BAR_TARGET = 7; // manual: 6 modes + off; 7 steps walks the full cycle
-// Round-2 captures live under a new key so the round-1 (two-block)
-// captures in the old key don't show as a finished 7/7 wizard.
-const LIGHT_BAR_STORAGE = 'ak820.lightBarCalibration.v3'; // round 4: + light-box/side-light/factory-base reads
-const LIGHT_BAR_LEGACY_STORAGE = 'ak820.lightBarCalibration.v2';
-function getLightBarCaptures() {
-  if (!lightBarCapturesCache) lightBarCapturesCache = loadJSONArray(LIGHT_BAR_STORAGE);
-  return lightBarCapturesCache;
-}
-async function readLightBarBlocks() {
-  const blocks = {}, missing = [];
-  for (const spec of P.READ_BLOCKS) {
-    let data = null;
-    try {
-      data = await readBlock(spec.cmd, spec.size,
-        'light-bar calibration ' + spec.name, true);
-    } catch (e) {
-      plog('Light-bar calibration: ' + spec.name + ' read threw: ' + e.message);
-    }
-    if (data) blocks[spec.name] = data;
-    else { missing.push(spec.name); plog('Light-bar calibration: ' + spec.name + ' read FAILED — marked missing, continuing.'); }
-  }
-  if (!Object.keys(blocks).length) return null; // every read failed
-  return { blocks, missing };
-}
-function lightBarSnapshotHex(snapshot) {
-  const out = {};
-  for (const spec of P.READ_BLOCKS)
-    out[spec.name] = snapshot.blocks[spec.name] ? bytesHex(snapshot.blocks[spec.name]) : null;
-  return out;
-}
-async function withLightBarReading(fn) {
-  if (lightBarReading) return;
-  lightBarReading = true;
-  $('lightBarPrompt').textContent = 'Reading all ' + P.READ_BLOCKS.length +
-    ' documented blocks… (a few seconds' + (isDongle() ? ', longer over the dongle' : '') + ')';
-  refreshButtons();
-  try { await fn(); }
-  finally { lightBarReading = false; renderLightBar(); refreshButtons(); }
-}
-function renderLightBar() {
-  const captures = getLightBarCaptures();
-  lightBarCaptureCount = captures.length;
-  const n = captures.length;
-  const analysis = D.analyzeCalibration(captures);
-  $('lightBarStatus').textContent = n
-    ? D.formatCalibration(captures)
-    : (lightBarBaseline
-      ? 'Baseline captured (' + Object.keys(lightBarBaseline.blocks).length + '/' +
-        P.READ_BLOCKS.length + ' blocks' +
-        (lightBarBaseline.missing.length ? '; missing: ' + lightBarBaseline.missing.join(', ') : '') +
-        '). Press Fn + Enter ONCE — confirm the bar visibly changes — then capture.'
-      : 'No calibration captures yet.');
-  $('lightBarCopy').disabled = !n;
-  $('lightBarCount').textContent = n + ' / ' + LIGHT_BAR_TARGET + ' captures';
-  $('lightBarProgress').style.width = Math.min(100, Math.round((n / LIGHT_BAR_TARGET) * 100)) + '%';
-  const verdict = $('lightBarVerdict');
-  if (n) { verdict.textContent = analysis.verdict; verdict.classList.remove('hidden'); }
-  else verdict.classList.add('hidden');
-  if (lightBarReading) return; // prompt already says "reading…"
-  if (!cmdDevice) {
-    $('lightBarStep').textContent = 'Connect the keyboard to start';
-    $('lightBarPrompt').textContent = 'USB-C or the 2.4GHz dongle both work — calibration only reads.';
-  } else if (!lightBarBaseline && !n) {
-    $('lightBarStep').textContent = 'Step 1 · capture baseline';
-    $('lightBarPrompt').textContent = 'Leave the light bar as it is and capture the baseline (all ' +
-      P.READ_BLOCKS.length + ' documented read blocks).';
-  } else if (n >= LIGHT_BAR_TARGET) {
-    $('lightBarStep').textContent = 'Done · full cycle captured';
-    $('lightBarPrompt').textContent = 'Copy the result and paste it to Thor — that is everything needed to enable real light-bar control.';
-  } else {
-    $('lightBarStep').textContent = 'Capture ' + (n + 1) + ' of ' + LIGHT_BAR_TARGET;
-    $('lightBarPrompt').textContent = 'Press Fn + Enter ONCE on the keyboard and CONFIRM the light bar visibly changes (only the bar should change). If it does not change, stop and tell Thor instead of capturing. Then click capture. Repeat until the bar has cycled through off and back.';
-  }
-}
-$('lightBarBaseline').addEventListener('click', () => withLightBarReading(async () => {
-  const snapshot = await readLightBarBlocks();
-  if (!snapshot) { $('lightBarStatus').textContent = 'Baseline read failed — see Device & log. Wake the keyboard and retry.'; return; }
-  lightBarBaseline = snapshot;
-  plog('Light-bar calibration baseline (round 2, all blocks): ' +
-    P.READ_BLOCKS.map((spec) => spec.name + '=' +
-      (snapshot.blocks[spec.name] ? '#' + D.blockHash(snapshot.blocks[spec.name]) : 'MISSING')).join(' '));
-}));
-$('lightBarDiff').addEventListener('click', () => withLightBarReading(async () => {
-  if (!lightBarBaseline) return;
-  const after = await readLightBarBlocks();
-  if (!after) { $('lightBarStatus').textContent = 'Capture read failed — baseline kept. Wake the keyboard and retry step 2.'; return; }
-  const diffs = D.diffNamedBlocks(lightBarBaseline.blocks, after.blocks);
-  const capture = {
-    at: new Date().toISOString(),
-    link: isDongle() ? '2.4GHz dongle (FF80)' : 'USB-C wired',
-    blockMeta: P.READ_BLOCKS.map((spec) => ({ name: spec.name, cmd: spec.cmd, size: spec.size })),
-    baseline: lightBarSnapshotHex(lightBarBaseline),
-    after: lightBarSnapshotHex(after),
-    missing: { baseline: lightBarBaseline.missing, after: after.missing },
-    diffs,
-  };
-  const captures = getLightBarCaptures();
-  captures.push(capture);
-  if (!saveJSON(LIGHT_BAR_STORAGE, captures))
-    plog('Light-bar calibration: captures kept in memory but localStorage save failed — Copy the result before closing the app.');
-  plog('Light-bar calibration step ' + captures.length + ': ' +
-    (diffs.length ? D.formatDiffs(diffs).replace(/\n/g, '; ')
-      : 'NO bytes changed in any documented read block') +
-    (after.missing.length ? ' (missing: ' + after.missing.join(', ') + ')' : ''));
-  // Each capture becomes the next baseline: press Fn+Enter again for the next mode.
-  lightBarBaseline = after;
-}));
-$('lightBarCopy').addEventListener('click', async () => {
-  const captures = getLightBarCaptures();
-  if (await copyText(D.formatCalibration(captures), 'light-bar calibration'))
-    $('lightBarStatus').textContent = D.formatCalibration(captures) + '\n\n(Copied — paste it to Thor.)';
-});
-$('lightBarClear').addEventListener('click', () => {
-  localStorage.removeItem(LIGHT_BAR_STORAGE);
-  localStorage.removeItem(LIGHT_BAR_LEGACY_STORAGE);
-  lightBarCapturesCache = [];
-  lightBarBaseline = null;
-  plog('Light-bar calibration captures cleared.');
-  renderLightBar();
-  refreshButtons();
-});
-
-// Round 3 (v1.4.2): passive listen. Rounds 1-2 proved no documented
-// read block moves when Fn+Enter cycles the bar. Last check: does the
-// firmware emit a vendor input report on bar change? Read-only —
-// nothing is sent; we only record what arrives for a few seconds.
-const LIGHT_BAR_LISTEN_STORAGE = 'ak820.lightBarListen.v3';
-const LIGHT_BAR_LISTEN_WINDOW_MS = 6000;
-function getLightBarListenSteps() {
-  if (!lightBarListenSteps) lightBarListenSteps = loadJSONArray(LIGHT_BAR_LISTEN_STORAGE);
-  return lightBarListenSteps;
-}
-function renderLightBarListen() {
-  const steps = getLightBarListenSteps();
-  const el = $('lightBarListenStatus');
-  if (lightBarListen) {
-    el.textContent = 'Listening… press Fn + Enter ONCE now (confirm the bar ' +
-      'visibly changes). Recording every input report for ' +
-      (LIGHT_BAR_LISTEN_WINDOW_MS / 1000) + 's — nothing is being sent.';
-  } else if (steps.length) {
-    el.textContent = D.formatListenCaptures(steps);
-  } else {
-    el.textContent = 'No listen captures yet.';
-  }
-  $('lightBarListenCount').textContent = steps.length + ' listen step(s)';
-}
-$('lightBarListenStart').addEventListener('click', async () => {
-  if (!cmdDevice || lightBarListen) return;
-  attachInput(cmdDevice);
-  lightBarListen = { startedAt: Date.now(), reports: [] };
-  plog('Light-bar passive listen ON — nothing is being sent. Press Fn+Enter once.');
-  renderLightBarListen(); refreshButtons();
-  await sleep(LIGHT_BAR_LISTEN_WINDOW_MS);
-  const step = {
-    at: new Date(lightBarListen.startedAt).toISOString(),
-    link: isDongle() ? '2.4GHz dongle (FF80)' : 'USB-C wired',
-    windowMs: LIGHT_BAR_LISTEN_WINDOW_MS,
-    reports: lightBarListen.reports,
-  };
-  lightBarListen = null;
-  const steps = getLightBarListenSteps();
-  steps.push(step);
-  if (!saveJSON(LIGHT_BAR_LISTEN_STORAGE, steps))
-    plog('Light-bar listen: steps kept in memory but localStorage save failed — Copy before closing.');
-  plog('Light-bar listen step ' + steps.length + ': ' + step.reports.length +
-    ' input report(s) captured.');
-  renderLightBarListen(); refreshButtons();
-});
-$('lightBarListenCopy').addEventListener('click', async () => {
-  if (await copyText(D.formatListenCaptures(getLightBarListenSteps()), 'light-bar listen'))
-    $('lightBarListenStatus').textContent =
-      D.formatListenCaptures(getLightBarListenSteps()) + '\n\n(Copied — paste it to Thor.)';
-});
-$('lightBarListenClear').addEventListener('click', () => {
-  localStorage.removeItem(LIGHT_BAR_LISTEN_STORAGE);
-  lightBarListenSteps = [];
-  plog('Light-bar listen captures cleared.');
-  renderLightBarListen(); refreshButtons();
-});
 
 // ---------- device / discovery / dongle ----------
 function parseHexInput(text) {
@@ -1628,87 +1964,225 @@ $('dongleProbe').addEventListener('click', async () => {
   finally { dev.removeEventListener('inputreport', handler); refreshButtons(); }
 });
 
-// ---------- v1.5: macros ----------
+// ---------- macros (v2.5: 3-step flow) ----------
+// Normal mode: 1 Record -> 2 Save to keyboard (one action, gated
+// cmd 0x25 write, no confirm) -> 3 Bind to a key. "Your macros" list
+// is always visible and auto-read on connect / tab open. Developer
+// mode keeps the raw Read / Write / Restore buttons and staging.
 function renderMacros() {
   const list = $('macroList');
-  list.innerHTML = macroState.macros.length ? '' : '<p class="hint">No macros in list. Read from keyboard or add a text macro.</p>';
+  list.innerHTML = macroState.macros.length ? ''
+    : '<p class="hint">No macros yet — record one in Step 1 below.</p>';
   for (const m of macroState.macros) {
     const div = document.createElement('div'); div.className = 'profile';
     const name = macroState.names[m.slot] || ('Macro ' + m.slot);
     div.innerHTML = '<strong></strong> <span class="hint"></span>';
-    div.querySelector('strong').textContent = name + ' (slot ' + m.slot + ')';
+    div.querySelector('strong').textContent = name + ' (Macro ' + m.slot + ')';
     div.querySelector('span').textContent = m.events.length + ' events · ' +
       P.describeMacroEvents(m.events).slice(0, 120);
-    const del = document.createElement('button'); del.textContent = 'Delete from list';
-    del.addEventListener('click', () => {
+    const del = document.createElement('button'); del.textContent = 'Delete';
+    del.addEventListener('click', async () => {
       macroState.macros = macroState.macros.filter((x) => x.slot !== m.slot);
+      renderMacros(); refreshButtons();
+      if (developerMode) {
+        $('macroStatus').textContent = 'Macro ' + m.slot +
+          ' removed from list. Click Write macros to keyboard to apply.';
+        return;
+      }
+      const done = await writeMacrosToKeyboard(true);
+      $('macroStatus').textContent = done
+        ? '✅ Macro ' + m.slot + ' deleted from keyboard'
+        : '❌ Macro ' + m.slot + ' delete did not complete — see Developer mode log.';
       renderMacros(); refreshButtons();
     });
     div.appendChild(del); list.appendChild(div);
   }
 }
-$('macroRead').addEventListener('click', async () => {
+async function readMacrosFromKeyboard() {
+  if (!cmdDevice) return false;
   const info = deviceInfo || await readDeviceInfo();
   const size = info && info.macroMemoryBytes >= 400 && info.macroMemoryBytes <= 8192
     ? info.macroMemoryBytes : 912;
   const data = await readBlock(0x15, size, 'macros', true);
-  if (!data) { $('macroStatus').textContent = 'Macro read failed — see log.'; return; }
+  if (!data) { $('macroStatus').textContent = '❌ Could not read macros from keyboard.'; return false; }
   const parsed = P.parseMacroImage(data);
   macroState.macros = parsed.macros.filter((m) => m.ok)
     .map((m) => ({ slot: m.slot, events: m.events, headerTail: m.headerTail }));
   macroState.names = loadJSON('ak820.macroNames', {});
   macroState.loaded = true;
   const bad = parsed.macros.filter((m) => !m.ok);
-  $('macroStatus').textContent = 'Read ' + size + ' B: ' + macroState.macros.length +
-    ' macro(s)' + (bad.length ? '; ' + bad.length + ' unreadable pointer(s) ignored (slots ' +
-    bad.map((m) => m.slot).join(',') + ')' : '') + '. Bind via Keys tab → Assign → Macros.';
+  $('macroStatus').textContent = developerMode
+    ? 'Read ' + size + ' B: ' + macroState.macros.length + ' macro(s)' +
+      (bad.length ? '; ' + bad.length + ' unreadable pointer(s) ignored (slots ' +
+      bad.map((m) => m.slot).join(',') + ')' : '') + '. Bind via Keys tab → Assign → Macros.'
+    : macroState.macros.length
+      ? macroState.macros.length + ' macro(s) on the keyboard. Bind one in Step 3.'
+      : 'No macros on the keyboard yet — record one in Step 1.';
   plog('Macros read: ' + JSON.stringify(parsed.macros.map((m) => ({ slot: m.slot, ok: m.ok, events: m.events.length }))));
   renderMacros(); refreshButtons();
-});
-$('macroAdd').addEventListener('click', () => {
-  try {
-    const slot = Number($('macroSlot').value);
-    const events = P.textToMacroEvents($('macroText').value, Number($('macroDelay').value));
-    if (!events.length) throw new Error('enter some text first');
-    macroState.macros = macroState.macros.filter((m) => m.slot !== slot);
-    macroState.macros.push({ slot, events });
-    macroState.macros.sort((a, b) => a.slot - b.slot);
-    macroState.loaded = true;
-    const name = $('macroName').value.trim();
-    if (name) { macroState.names[slot] = name; saveJSON('ak820.macroNames', macroState.names); }
-    $('macroStatus').textContent = 'Macro ' + slot + ' staged in list (' + events.length +
-      ' events). Nothing written yet — click Write to apply through the gates.';
-    renderMacros(); refreshButtons();
-  } catch (e) { $('macroStatus').textContent = 'Could not add macro: ' + e.message; }
-});
-$('macroApply').addEventListener('click', async () => {
+  return true;
+}
+async function writeMacrosToKeyboard(skipConfirm) {
   let image;
   try { image = P.buildMacroImage(macroState.macros); }
-  catch (e) { $('macroStatus').textContent = e.message; return; }
+  catch (e) { $('macroStatus').textContent = '❌ ' + e.message; return false; }
   // Write at least the editor cap so stale longer blocks are cleared.
   const size = Math.max(P.MACRO_EDITOR_MAX_IMAGE, image.length);
   const padded = new Uint8Array(size); padded.set(image);
-  const done = await gatedTableWrite({
+  return gatedTableWrite({
     cmd: 0x25, readCmd: 0x15, label: 'Macros', sizeOverride: size,
+    skipConfirm: !!skipConfirm,
     buildAfter: () => Uint8Array.from(padded),
     compare: P.compareMacroReadback,
     summarise: () => 'Write ' + macroState.macros.length + ' macro(s), image ' + image.length +
       ' B (padded to ' + size + ' B to clear stale blocks). Slots: ' +
       (macroState.macros.map((m) => m.slot).join(', ') || 'none — clears all macros') +
-      '. First macro write on this unit is unverified; read-back must verify.',
+      '. Read-back must verify.',
   });
+}
+// One action: stage the macro, then (normal mode) write it straight
+// to the keyboard. Existing keyboard macros are preserved because the
+// list is read first if it has not been loaded yet.
+async function saveMacro(slot, events, name) {
+  if (!Number.isInteger(slot) || slot < 0 || slot > 19) throw new Error('slot must be 0–19');
+  if (!events.length) throw new Error('record some keys first');
+  if (!macroState.loaded && cmdDevice) await readMacrosFromKeyboard();
+  macroState.macros = macroState.macros.filter((m) => m.slot !== slot);
+  macroState.macros.push({ slot, events });
+  macroState.macros.sort((a, b) => a.slot - b.slot);
+  macroState.loaded = true;
+  if (name) { macroState.names[slot] = name; saveJSON('ak820.macroNames', macroState.names); }
+  $('macroBindSlot').textContent = String(slot);
+  renderMacros(); refreshButtons();
+  if (developerMode) {
+    $('macroStatus').textContent = 'Macro ' + slot + ' saved in list (' + events.length +
+      ' events). Click Write macros to keyboard, then bind Macro ' + slot + ' in the Keys tab.';
+    return true;
+  }
+  $('macroStatus').textContent = 'Saving Macro ' + slot + ' to keyboard…';
+  const done = await writeMacrosToKeyboard(true);
+  $('macroStatus').textContent = done
+    ? '✅ Macro ' + slot + ' saved to keyboard — now bind it in Step 3.'
+    : '❌ Macro ' + slot + ' did not save — check the connection and try again.';
+  renderMacros(); refreshButtons();
+  return done;
+}
+// Macro recording: capture physical keydown/keyup (any keys/combos).
+let macroRecording = false; let macroRaw = []; let macroRecordStart = 0;
+function recordedEvents() {
+  return P.recordedToMacroEvents(macroRaw,
+    { recordDelays: $('macroRecordDelays').checked, fixedDelayMs: 30 });
+}
+function renderRecorded() {
+  const events = recordedEvents();
+  const list = $('macroRecordList'); list.innerHTML = '';
+  if (!events.length) {
+    list.innerHTML = '<p class="hint">No keys recorded yet — click Record and press keys.</p>';
+  }
+  events.forEach((e, i) => {
+    const div = document.createElement('span'); div.className = 'macro-chip';
+    const press = (e.flag & 0x80) !== 0;
+    div.innerHTML = '<span></span>';
+    const named = P.ASSIGNMENTS.find((a) => a.entry[0] === 0x02 && a.entry[2] === e.code);
+    div.querySelector('span').textContent =
+      (named ? named.name : 'Key 0x' + e.code.toString(16).toUpperCase()) +
+      (press ? ' ↓' : ' ↑') + (e.delay ? ' · ' + e.delay + ' ms' : '');
+    const del = document.createElement('button'); del.textContent = '×';
+    del.title = 'Delete this event';
+    del.disabled = macroRecording;
+    del.addEventListener('click', () => {
+      const rest = events.filter((_, j) => j !== i);
+      let t = 0; macroRaw = [];
+      const codeByUsage = {};
+      for (const [code, usage] of Object.entries(P.KEY_CODE_TO_HID))
+        if (!(usage in codeByUsage)) codeByUsage[usage] = code;
+      for (const ev of rest) {
+        macroRaw.push({ code: codeByUsage[ev.code], press: (ev.flag & 0x80) !== 0, t });
+        t += ev.delay || 30;
+      }
+      renderRecorded(); refreshButtons();
+    });
+    div.appendChild(del); list.appendChild(div);
+  });
+  $('macroRecordClear').disabled = macroRecording || !macroRaw.length;
+  $('macroRecordStatus').textContent = macroRecording
+    ? '🔴 Recording… press keys, then Stop. (' + events.length + ' events)'
+    : events.length ? events.length + ' events recorded — now Step 2: Save to keyboard.'
+    : 'Not recording.';
+}
+function macroRecordKey(e, press) {
+  if (!macroRecording) return;
+  if (P.keyCodeToHidUsage(e.code) === null) return;
+  // Capture phase + preventDefault: keys are recorded even if focus
+  // was in the name/slot field, and never type into it.
+  e.preventDefault(); e.stopPropagation();
+  if (press && e.repeat) return;
+  macroRaw.push({ code: e.code, press, t: performance.now() - macroRecordStart });
+  renderRecorded();
+}
+document.addEventListener('keydown', (e) => macroRecordKey(e, true), true);
+document.addEventListener('keyup', (e) => macroRecordKey(e, false), true);
+$('macroRecord').addEventListener('click', () => {
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  macroRaw = []; macroRecording = true; macroRecordStart = performance.now();
+  $('macroRecord').disabled = true; $('macroRecordStop').disabled = false;
+  renderRecorded(); refreshButtons();
+});
+$('macroRecordStop').addEventListener('click', () => {
+  macroRecording = false;
+  $('macroRecord').disabled = false; $('macroRecordStop').disabled = true;
+  renderRecorded(); refreshButtons();
+});
+$('macroRecordClear').addEventListener('click', () => { macroRaw = []; renderRecorded(); refreshButtons(); });
+$('macroRecordDelays').addEventListener('change', renderRecorded);
+$('macroRecordSave').addEventListener('click', async () => {
+  try {
+    await saveMacro(Number($('macroRecordSlot').value), recordedEvents(),
+      $('macroRecordName').value.trim());
+  } catch (err) { $('macroStatus').textContent = '❌ Could not save macro: ' + err.message; }
+});
+$('macroRead').addEventListener('click', readMacrosFromKeyboard);
+$('macroAdd').addEventListener('click', async () => {
+  try {
+    const events = P.textToMacroEvents($('macroText').value, Number($('macroDelay').value));
+    if (!events.length) throw new Error('enter some text first');
+    await saveMacro(Number($('macroSlot').value), events, $('macroName').value.trim());
+  } catch (e) { $('macroStatus').textContent = '❌ Could not save macro: ' + e.message; }
+});
+$('macroApply').addEventListener('click', async () => {
+  const done = await writeMacrosToKeyboard(false);
   $('macroStatus').textContent = done ? 'Macros written and read-back VERIFIED. Bind a key in the Keys tab.'
     : 'Macro write did not complete — see log. Restore original is available if a write landed.';
   refreshButtons();
 });
 $('macroRestore').addEventListener('click', async () => {
-  if (await restoreTable('Macros', 0x25, 0x15)) $('macroRead').click();
+  if (await restoreTable('Macros', 0x25, 0x15)) readMacrosFromKeyboard();
 });
+$('macroBind').addEventListener('click', () => switchTab('keys'));
 
-// ---------- v1.5: system settings ----------
+// ---------- system settings ----------
+// Normal mode shows only return rate (polling) + key response time
+// (plus Appearance, above); Win/Mac mode, knob mode, locks, NKRO and
+// wakeup are Developer-mode only. A normal-mode Apply sends ONLY the
+// two visible fields, so every other system byte is preserved exactly
+// from the gated write's fresh read.
+let systemBytes = null;
+function renderSystemStatus() {
+  const el = $('systemStatus');
+  if (!el || !systemBytes) return;
+  if (developerMode) {
+    el.textContent = 'Current: ' + P.describeSystemOptions(systemBytes) +
+      ' [' + bytesHex(systemBytes) + ']';
+  } else {
+    const o = P.parseSystemOptions(systemBytes);
+    el.textContent = 'Return rate ' + (o.reportRateHz ? o.reportRateHz + ' Hz' : '—') +
+      ' · Key response ' + o.keyDelay;
+  }
+}
 function loadSystemControls(bytes) {
   const o = P.parseSystemOptions(bytes);
   if (!o.ok) return;
+  systemBytes = Uint8Array.from(bytes);
   $('sysReportRate').value = String(P.REPORT_RATES[o.reportRate] ? o.reportRate : 6);
   $('sysKeyDelay').value = Math.min(5, Math.max(1, o.keyDelay || 2));
   $('sysSystemMode').value = String(Math.min(3, o.systemMode));
@@ -1716,110 +2190,76 @@ function loadSystemControls(bytes) {
   $('sysLockWin').checked = !!(o.gameModeLocks & 1);
   $('sysLockAltTab').checked = !!(o.gameModeLocks & 2);
   $('sysLockAltF4').checked = !!(o.gameModeLocks & 4);
-  $('sysTftTime').value = String(o.tftDisplayTime ? 1 : 0);
   $('sysNkro').checked = !!o.nkroSwitch;
   $('sysWakeup').checked = !!o.singleKeyWakeup;
-  $('systemStatus').textContent = 'Current: ' + P.describeSystemOptions(bytes) +
-    ' [' + bytesHex(bytes) + ']';
+  renderSystemStatus();
 }
-$('systemRead').addEventListener('click', async () => {
+async function readSystemSettings() {
   const data = await readBlock(0x11, 56, 'system-options', true);
-  if (!data) { $('systemStatus').textContent = 'System read failed — see log.'; return; }
+  if (!data) { $('systemStatus').textContent = developerMode
+    ? 'System read failed — see log.' : '❌ Could not read settings.'; return false; }
   systemLoaded = true; loadSystemControls(data); refreshButtons();
-});
+  return true;
+}
+$('systemRead').addEventListener('click', readSystemSettings);
 $('systemApply').addEventListener('click', async () => {
   const changes = {
     reportRate: Number($('sysReportRate').value),
     keyDelay: Number($('sysKeyDelay').value),
+  };
+  if (developerMode) Object.assign(changes, {
     systemMode: Number($('sysSystemMode').value),
     pushButtonMode: Number($('sysPushButton').value),
     gameModeLocks: ($('sysLockWin').checked ? 1 : 0) | ($('sysLockAltTab').checked ? 2 : 0) |
       ($('sysLockAltF4').checked ? 4 : 0),
-    tftDisplayTime: Number($('sysTftTime').value),
     nkroSwitch: $('sysNkro').checked ? 1 : 0,
     singleKeyWakeup: $('sysWakeup').checked ? 1 : 0,
-  };
+  });
   const done = await gatedTableWrite({
     cmd: 0x21, readCmd: 0x11, label: 'System settings',
+    skipConfirm: !developerMode,
     buildAfter: (before) => P.buildSystemOptionsBytes(before, changes),
     compare: P.compareTableReadback,
     summarise: (before, after) => 'Before: ' + P.describeSystemOptions(before) +
       '\nAfter:  ' + P.describeSystemOptions(after) +
-      '\nSleep/HE/reserved bytes preserved. Polling-rate change re-enumerates USB (expect disconnect).',
+      '\nSleep/clock-format/HE/reserved bytes preserved exactly. Polling-rate change re-enumerates USB (expect disconnect).',
   });
-  if (done) $('systemRead').click();
+  if (done) {
+    await readSystemSettings(); // refresh controls from the keyboard
+    if (!developerMode) $('systemStatus').textContent = '✅ Saved.';
+  } else if (!developerMode) {
+    $('systemStatus').textContent = '❌ Could not save — settings unchanged.';
+  }
   refreshButtons();
 });
 $('systemRestore').addEventListener('click', async () => {
-  if (await restoreTable('System settings', 0x21, 0x11)) $('systemRead').click();
+  if (await restoreTable('System settings', 0x21, 0x11)) readSystemSettings();
 });
 
-// ---------- v1.5: experimental light box / side light ----------
-function lightBoxLabel() { return $('lightBoxBlock').value === 'light-box' ? 'Light box' : 'Side light'; }
-$('lightBoxRead').addEventListener('click', async () => {
-  const lines = [];
-  for (const [name, spec] of Object.entries(P.LIGHT_BOX_BLOCKS)) {
-    const data = await readBlock(spec.readCmd, 24, name, true);
-    if (data) {
-      lightBoxReads[name] = data;
-      lines.push(name + ' (0x' + spec.readCmd.toString(16).toUpperCase() + '): ' +
-        P.describeLightBox(data) + ' [' + bytesHex(data) + ']');
-    } else lines.push(name + ': read FAILED (block may be unimplemented)');
-  }
-  $('lightBoxStatus').textContent = lines.join('\n');
-  const cur = lightBoxReads[$('lightBoxBlock').value];
-  if (cur) {
-    const e = P.parseLightBox(cur);
-    $('lightBoxMode').value = Math.min(15, e.mode);
-    $('lightBoxColor').value = '#' + e.color.map((v) => v.toString(16).padStart(2, '0')).join('');
-    $('lightBoxRainbow').checked = !!e.colorMode;
-    $('lightBoxBrightness').value = Math.min(6, e.brightness);
-    $('lightBoxBrightnessVal').textContent = e.brightness;
-    $('lightBoxSpeed').value = Math.min(5, e.speed);
-    $('lightBoxSpeedVal').textContent = e.speed;
-  }
-  refreshButtons();
+// ---------- Musical Rhythm + live mirror ----------
+$('musicGain').addEventListener('input', () => syncSliderLabel('musicGain'));
+// Tray/background: tell the main process whether Musical Rhythm is
+// streaming and whether closing the window should hide to tray
+// instead of quitting, so music keeps playing with the window closed.
+function syncBackgroundState() {
+  if (window.ak820 && window.ak820.setBackgroundState)
+    window.ak820.setBackgroundState({
+      musicActive: !!musicState,
+      keepInTray: $('musicTray').checked,
+    }).catch(() => {});
+}
+$('musicTray').checked = loadJSON('ak820.musicTray', true) !== false;
+$('musicTray').addEventListener('change', () => {
+  saveJSON('ak820.musicTray', $('musicTray').checked);
+  syncBackgroundState();
 });
-$('lightBoxBlock').addEventListener('change', refreshButtons);
-$('lightBoxAck').addEventListener('change', refreshButtons);
-$('lightBoxBrightness').addEventListener('input', () => $('lightBoxBrightnessVal').textContent = $('lightBoxBrightness').value);
-$('lightBoxSpeed').addEventListener('input', () => $('lightBoxSpeedVal').textContent = $('lightBoxSpeed').value);
-$('lightBoxApply').addEventListener('click', async () => {
-  const name = $('lightBoxBlock').value;
-  const spec = P.LIGHT_BOX_BLOCKS[name];
-  const c = $('lightBoxColor').value;
-  const changes = {
-    mode: Number($('lightBoxMode').value),
-    color: [parseInt(c.slice(1, 3), 16), parseInt(c.slice(3, 5), 16), parseInt(c.slice(5, 7), 16)],
-    colorMode: $('lightBoxRainbow').checked ? 1 : 0,
-    brightness: Number($('lightBoxBrightness').value),
-    speed: Number($('lightBoxSpeed').value),
-  };
-  if (!window.confirm('EXPERIMENTAL ' + name + ' write (cmd 0x' + spec.writeCmd.toString(16).toUpperCase() +
-    '): the official light-box control disconnects this keyboard, and mode values are undocumented. ' +
-    'This writes a fresh read with only your fields changed, echo + read-back checked. ' +
-    'Expect a possible disconnect. Proceed?')) return;
-  const done = await gatedTableWrite({
-    cmd: spec.writeCmd, readCmd: spec.readCmd, label: lightBoxLabel(),
-    buildAfter: (before) => P.buildLightBoxBytes(before, changes),
-    compare: P.compareTableReadback,
-    summarise: (before, after) => 'Before: ' + P.describeLightBox(before) +
-      '\nAfter:  ' + P.describeLightBox(after) + '\nUnknown bytes preserved from fresh read.',
-  });
-  $('lightBoxStatus').textContent = done
-    ? lightBoxLabel() + ' written and read-back VERIFIED. Watch the bar and report what mode ' + changes.mode + ' does.'
-    : lightBoxLabel() + ' write did not verify — see log. If the keyboard disconnected, reconnect and re-read.';
-  refreshButtons();
-});
-$('lightBoxRestore').addEventListener('click', async () => {
-  const name = originals['Light box'] ? 'light-box' : 'side-light';
-  const spec = P.LIGHT_BOX_BLOCKS[name];
-  $('lightBoxBlock').value = name;
-  if (await restoreTable(lightBoxLabel(), spec.writeCmd, spec.readCmd)) $('lightBoxRead').click();
-});
-
-// ---------- v1.5: Musical Rhythm + live mirror ----------
-$('musicGain').addEventListener('input', () => $('musicGainVal').textContent = $('musicGain').value);
+$('musicEffect').value = loadJSON('ak820.musicEffect', 'dance-to-the-beat');
+if (!D.MUSIC_EFFECTS.some((e) => e.id === $('musicEffect').value))
+  $('musicEffect').value = 'dance-to-the-beat';
+$('musicSource').value = loadJSON('ak820.musicSource', 'system');
+if (!['system', 'mic', 'demo'].includes($('musicSource').value)) $('musicSource').value = 'system';
+$('musicSource').addEventListener('change', () => saveJSON('ak820.musicSource', $('musicSource').value));
+$('musicEffect').addEventListener('change', () => saveJSON('ak820.musicEffect', $('musicEffect').value));
 async function sendLiveColors(colors) {
   const frame = P.buildColorTable(colors);
   for (const chunk of P.planBlockWrite(0x32, frame)) {
@@ -1831,10 +2271,31 @@ async function sendLiveColors(colors) {
 $('musicStart').addEventListener('click', async () => {
   if (!cmdDevice || isDongle() || musicState) return;
   const source = $('musicSource').value;
-  musicState = { timer: null, stream: null, ctx: null, analyser: null, t: 0, busy: false };
+  musicState = { timer: null, stream: null, ctx: null, analyser: null, t: 0, busy: false,
+    video: null, screenColor: null, source, levels: null };
   try {
-    if (source === 'mic') {
-      musicState.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    if (source === 'system' || source === 'mic') {
+      if (source === 'system') {
+        // Like the official driver: automatic system-audio loopback,
+        // no microphone. Main process answers getDisplayMedia with
+        // the primary screen + loopback audio (no picker). The video
+        // track feeds Screen light linkage average-colour sampling.
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia)
+          throw new Error('system audio capture is not available in this build');
+        musicState.stream = await navigator.mediaDevices.getDisplayMedia(
+          { video: true, audio: true });
+        if (!musicState.stream.getAudioTracks().length)
+          throw new Error('no system audio track was provided');
+        if (musicState.stream.getVideoTracks().length) {
+          musicState.video = document.createElement('video');
+          musicState.video.muted = true;
+          musicState.video.playsInline = true;
+          musicState.video.srcObject = musicState.stream;
+          musicState.video.play().catch(() => {});
+        }
+      } else {
+        musicState.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      }
       musicState.ctx = new (window.AudioContext || window.webkitAudioContext)();
       const src = musicState.ctx.createMediaStreamSource(musicState.stream);
       musicState.analyser = musicState.ctx.createAnalyser();
@@ -1843,11 +2304,21 @@ $('musicStart').addEventListener('click', async () => {
       src.connect(musicState.analyser);
     }
   } catch (e) {
-    $('musicStatus').textContent = 'Microphone unavailable: ' + e.message + ' — try Demo pattern.';
+    if (musicState.stream) musicState.stream.getTracks().forEach((t) => t.stop());
+    $('musicStatus').textContent = source === 'system'
+      ? '❌ System audio unavailable: ' + e.message +
+        ' — try Microphone or Demo pattern instead.'
+      : '❌ Microphone unavailable: ' + e.message + ' — try Demo pattern.';
+    plog('Musical Rhythm ' + source + ' capture failed: ' + e.message);
     musicState = null; refreshButtons(); return;
   }
-  $('musicStatus').textContent = 'Musical Rhythm running (' + source + ', live frames, RAM only). Stop returns to saved effect in ~5s.';
-  plog('Musical Rhythm started: ' + source);
+  $('musicStatus').textContent = '🎵 Musical Rhythm running (' +
+    (source === 'system' ? 'system audio' : source) +
+    '). Close the window and it keeps playing from the tray (Quit from the tray icon stops it).';
+  plog('Musical Rhythm started: ' + source + ', effect ' + $('musicEffect').value);
+  syncBackgroundState();
+  const sampleCanvas = document.createElement('canvas');
+  sampleCanvas.width = 16; sampleCanvas.height = 9;
   musicState.timer = setInterval(async () => {
     if (!musicState || musicState.busy || !cmdDevice) return;
     musicState.busy = true;
@@ -1857,19 +2328,43 @@ $('musicStart').addEventListener('click', async () => {
       if (musicState.analyser) {
         const bins = new Uint8Array(musicState.analyser.frequencyBinCount);
         musicState.analyser.getByteFrequencyData(bins);
-        levels = Array.from({ length: 16 }, (_, i) => {
+        const raw = Array.from({ length: 16 }, (_, i) => {
           const lo = Math.floor(Math.pow(i / 16, 1.6) * bins.length * 0.7);
           const hi = Math.max(lo + 1, Math.floor(Math.pow((i + 1) / 16, 1.6) * bins.length * 0.7));
           let sum = 0; for (let j = lo; j < hi; j++) sum += bins[j];
           return Math.min(1, (sum / (hi - lo) / 255) * gain * 1.6);
         });
+        // Attack instantly, decay in silence so lights fade to off
+        // instead of holding the last beat (gate in musicColors
+        // turns near-zero levels fully black).
+        levels = D.decayMusicLevels(musicState.levels, raw);
+        musicState.levels = levels;
       } else {
-        musicState.t += 0.22;
         levels = Array.from({ length: 16 }, (_, i) =>
           Math.max(0, Math.min(1, 0.55 + 0.45 * Math.sin(musicState.t * 2 + i * 0.7) *
             Math.sin(musicState.t * 0.7 + i * 0.23))));
       }
-      await sendLiveColors(D.spectrumColors(L.KEYS, (k) => L.slotFor(k), levels, L.boardWidth));
+      // Screen light linkage: average colour of the captured screen.
+      // Only available with the system-audio source; mic/demo fall
+      // back to an audio-level colour inside musicColors.
+      if ($('musicEffect').value === 'screen-light-linkage' &&
+          musicState.video && musicState.video.readyState >= 2) {
+        try {
+          const g = sampleCanvas.getContext('2d', { willReadFrequently: true });
+          g.drawImage(musicState.video, 0, 0, 16, 9);
+          const px = g.getImageData(0, 0, 16, 9).data;
+          let r = 0, gg = 0, bb = 0;
+          for (let i = 0; i < px.length; i += 4) { r += px[i]; gg += px[i + 1]; bb += px[i + 2]; }
+          const n = px.length / 4;
+          musicState.screenColor = [r / n, gg / n, bb / n];
+        } catch (_e) { /* keep last colour */ }
+      }
+      musicState.t += 0.22;
+      await sendLiveColors(D.musicColors(L.KEYS, (k) => L.slotFor(k), levels,
+        { width: L.boardWidth, height: L.boardHeight }, $('musicEffect').value, musicState.t,
+        { screenColor: musicState.screenColor,
+          sensitivity: Number($('musicGain').value),
+          demo: musicState.source === 'demo' }));
     } catch (e) {
       plog('Musical Rhythm frame failed: ' + e.message);
       $('musicStop').click();
@@ -1881,10 +2376,12 @@ $('musicStop').addEventListener('click', () => {
   if (!musicState) return;
   clearInterval(musicState.timer);
   if (musicState.stream) musicState.stream.getTracks().forEach((t) => t.stop());
+  if (musicState.video) { musicState.video.pause(); musicState.video.srcObject = null; }
   if (musicState.ctx) musicState.ctx.close().catch(() => {});
   musicState = null;
   $('musicStatus').textContent = 'Stopped. Saved effect returns in ~5 seconds.';
   plog('Musical Rhythm stopped.');
+  syncBackgroundState();
   refreshButtons();
 });
 $('mirrorRead').addEventListener('click', async () => {
@@ -1955,7 +2452,7 @@ $('effect').addEventListener('change', () => {
   const anchor = $('anchorSel');
   for (const key of L.KEYS.filter((k) => k.kind === 'key' && !k.protected)) {
     const o = document.createElement('option'); o.value = key.id;
-    o.textContent = key.label + ' (predicted slot ' + key.predictedSlot + ')';
+    o.textContent = key.label + ' (slot ' + L.slotFor(key) + ')';
     anchor.appendChild(o);
   }
   anchor.value = L.KEYS.find((k) => k.label === 'Caps').id;
@@ -1968,18 +2465,19 @@ $('effect').addEventListener('change', () => {
   // No extra 128 entry: modes 20/21 above are already the per-key
   // table, and this firmware normalises a written 128 to 20.
   effect.value = '11';
-  for (const preset of D.PRESETS) {
-    const o = document.createElement('option'); o.value = preset.id; o.textContent = preset.name;
-    $('presetSel').appendChild(o);
-  }
-  renderDesigns();
-  renderLightBar();
-  renderLightBarListen();
+  renderDesigns(); // also builds Preset dropdown (built-ins + My presets)
   $('autoClock').checked = !!loadJSON('ak820.autoClock', false);
   $('autoReconnect').checked = loadJSON('ak820.autoReconnect', true);
   $('autoReconnect').addEventListener('change', () => saveJSON('ak820.autoReconnect', $('autoReconnect').checked));
+  $('developerMode').addEventListener('change', () => applyDeveloperMode($('developerMode').checked));
+  $('themeDark').addEventListener('click', () => applyTheme('dark'));
+  $('themeLight').addEventListener('click', () => applyTheme('light'));
+  applyTheme(theme, false);
+  applyDeveloperMode(developerMode, false);
   renderStaged();
+  renderMacros(); renderRecorded();
+  renderProbe();
   renderProfiles();
   refreshButtons();
-  plog('AK820 Configurator v1.5.0 ready. Design per-key art any time; connect the keyboard to apply.');
+  plog('AK820 Configurator v3.0.0 ready. Design per-key art any time; connect the keyboard to apply.');
 })();
