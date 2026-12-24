@@ -18,12 +18,12 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "oneClick": false,
-      "shortcutName": "AK820 Configurator"
+      "shortcutName": "KeyForge Configurator"
     },
     "portable": {
       "artifactName": "AK820-Configurator-${version}-portable.exe"
     },
-    "productName": "AK820 Configurator",
+    "productName": "KeyForge Configurator",
     "win": {
       "artifactName": "AK820-Configurator-${version}-${arch}.${ext}",
       "icon": "build/icon.png",
@@ -33,17 +33,17 @@
       ]
     }
   },
-  "description": "AK820 Configurator \u2014 offline desktop keyboard configurator (Electron + WebHID). Universal: Ajazz AK820 V2 Pro (Sonix AA) + Aula F75 Max (FF13), auto-detected, one unified UI. Unofficial.",
+  "description": "KeyForge Configurator \u2014 offline desktop keyboard configurator (Electron + WebHID). Universal: Ajazz AK820 V2 Pro (Sonix AA) + Aula F75 Max (FF13), auto-detected, one unified UI. Unofficial.",
   "devDependencies": {
     "electron": "^33.0.0",
     "electron-builder": "^25.1.8"
   },
   "license": "MIT",
   "main": "src/main.js",
-  "name": "ak820-v2-pro-configurator",
+  "name": "keyforge-configurator",
   "repository": {
     "type": "git",
-    "url": "https://github.com/tanvir0816/ak820-v2-pro-configurator.git"
+    "url": "https://github.com/tanvir0816/keyforge-configurator.git"
   },
   "scripts": {
     "check": "node --check src/main.js && node --check src/session-wire.js && node --check src/tray-policy.js && node --check src/preload.js && node --check src/protocol.js && node --check src/designs.js && node --check src/registry.js && node --check src/aula-ff13.js && node --check renderer/app.js && node --check renderer/layout.js && node --test",

@@ -1,4 +1,4 @@
-# AK820 Configurator
+# KeyForge Configurator
 
 An **offline, universal desktop configurator** for mechanical keyboards,
 built with Electron + WebHID. **Ajazz AK820 V2 Pro** and **Aula F75 Max**
@@ -14,7 +14,7 @@ and configure.
 > web driver (https://ajazz.driveall.cn/) bookmarked as your recovery path.
 
 <!-- Screenshot placeholder: add docs/screenshot.png and uncomment
-![AK820 Configurator](docs/screenshot.png)
+![KeyForge Configurator](docs/screenshot.png)
 -->
 
 ## Features (v3.4.1 — final universal build)
@@ -187,8 +187,8 @@ exe from the GitHub Releases page, run it, plug in the keyboard via USB-C
 ### From source
 Prerequisites: [Node.js](https://nodejs.org/).
 ```powershell
-git clone https://github.com/tanvir0816/ak820-v2-pro-configurator.git
-cd ak820-v2-pro-configurator
+git clone https://github.com/tanvir0816/keyforge-configurator.git
+cd keyforge-configurator
 npm install
 npm start
 ```
