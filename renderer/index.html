@@ -12,7 +12,7 @@
     <img class="logo-img" src="../build/icon.png" alt="" aria-hidden="true">
     <div>
       <h1>AK820 Configurator</h1>
-      <p class="sub">Offline keyboard configurator · v3.0.0<br>Unofficial, not affiliated with Ajazz</p>
+      <p class="sub">Offline keyboard configurator · v3.4.1<br>Unofficial, not affiliated with Ajazz</p>
     </div>
   </div>
   <div class="connbox">
@@ -40,11 +40,11 @@
     <label><input type="checkbox" id="developerMode"> Developer mode</label>
     <p class="hint">Advanced diagnostics and protocol details.</p>
   </div>
-  <p class="side-note dev-only">Every write is backed up, confirmed, echo-checked and read back. Mismatch closes the write gate — no blind retries, no reconnect workarounds.</p>
+  <p class="side-note dev-only">Every write is backed up, echo-checked and read back. Normal applies need no confirmation on any keyboard; destructive actions ask once. Mismatch closes the write gate — no blind retries, no reconnect workarounds.</p>
 </aside>
 <div class="content">
-<div id="gateBanner" class="banner hidden"></div>
-<div id="probeGlobalBanner" class="banner hidden"></div>
+<div id="gateBanner" class="banner hidden ak820-only"></div>
+<div id="probeGlobalBanner" class="banner hidden ak820-only"></div>
 
 <main>
 <section id="tab-keys" class="panel">
@@ -54,14 +54,15 @@
       <label>Layer
         <select id="layerSel"><option value="base">Base</option><option value="fn">Fn</option></select>
       </label>
-      <button id="loadKeymap" class="dev-only" disabled>Load from keyboard</button>
+      <button id="loadKeymap" class="dev-only ak820-only" disabled>Load from keyboard</button>
       <button id="applyKeymap" class="primary dev-only" disabled>Apply remap…</button>
       <button id="restoreKeymap" disabled>Restore original</button>
       <button id="defaultKeymap" disabled>Factory defaults…</button>
     </div>
   </div>
-  <div id="slotGate" class="notice"></div>
-  <div id="keyboard" class="keyboard"></div>
+<div id="slotGate" class="notice ak820-only"></div>
+  <div id="keyboard" class="keyboard ak820-only"></div>
+  <div id="f75KeysBoard" class="keyboard f75-only hidden"></div>
   <div id="assignPicker" class="card normal-only hidden" role="dialog" aria-label="Choose what this key does">
     <div class="row spread">
       <h3 id="pickerTitle">Choose what this key does</h3>
@@ -93,11 +94,11 @@
         <button id="stageDefault" disabled>Stage factory default</button>
       </div>
       <p class="hint normal-only">Click a key above, pick what it should do from the options, then Apply. Knob and Fn can't be changed. “Factory default” resets a key.</p>
-      <p class="hint dev-only">Staged changes are highlighted. Nothing is written until you Apply and confirm the before/after diff. Knob, Fn and tail slots are protected and can never be reassigned.</p>
+      <p class="hint dev-only">Staged changes are highlighted. Nothing is written until you Apply (one click, no confirmation — same on every keyboard). Knob, Fn and tail slots are protected and can never be reassigned.</p>
       <p id="remapStatus" class="mono" role="status"></p>
       <div id="stagedList" class="mono dev-only"></div>
     </div>
-    <div class="card dev-only">
+    <div class="card dev-only ak820-only">
       <h3>Slot-map verification wizard</h3>
       <p class="hint" id="wizardHint">The slot→key layout is a hypothesis until verified on your unit. Remap writes stay locked until you verify at least 4 anchor keys. Two ways:</p>
       <ol class="hint">
@@ -136,7 +137,7 @@
     <div class="card">
       <label>Effect <select id="effect"></select></label>
       <label>Colour <input type="color" id="color" value="#ffffff"></label>
-      <label>Second colour (dual-colour effects) <input type="color" id="color2" value="#000000"></label>
+      <label class="ak820-only">Second colour (dual-colour effects) <input type="color" id="color2" value="#000000"></label>
       <label><input type="checkbox" id="rainbow"> Rainbow (ignore colour)</label>
       <label>Brightness <input type="range" id="brightness" min="0" max="6" step="1" value="6"> <span id="brightnessVal">6</span></label>
       <label>Speed <input type="range" id="speed" min="0" max="5" step="1" value="3"> <span id="speedVal">3</span></label>
@@ -144,12 +145,12 @@
       <div class="row">
         <button id="readEffect" class="dev-only" disabled>Read current</button>
         <button id="applyLighting" class="primary" disabled>Apply lighting</button>
-        <button id="restoreLighting" disabled>Restore original</button>
+        <button id="restoreLighting" class="ak820-only" disabled>Restore original</button>
       </div>
       <p id="directionHint" class="hint dev-only"></p>
       <p id="lightingStatus" class="mono" role="status">Connect the keyboard — current effect loads automatically.</p>
     </div>
-    <div class="card">
+    <div class="card ak820-only">
       <h3 class="dev-only">Live preview (RAM only)</h3>
       <p class="hint dev-only">Sends one live frame (cmd 32) in the chosen colour. Stores nothing; the keyboard returns to its saved effect after ~5 seconds. Wired-only for now.</p>
       <label class="dev-only">Preview colour <input type="color" id="liveColor" value="#7c4dff"></label>
@@ -186,7 +187,7 @@
       <p id="mirrorStatus" class="mono dev-only"></p>
     </div>
   </div>
-  <div class="card lightbar-note">
+  <div class="card lightbar-note ak820-only">
     <h3>Light bar (front/side ambient strip) <span class="tag">Fn + Enter only</span></h3>
     <p class="hint">The light bar is <strong>separate</strong> from the key lighting. Press <strong>Fn + Enter</strong> on the keyboard to cycle its effects, including fully off. Fn + ← / Fn + − / Fn + ↓ change only the keys.</p>
     <p class="hint dev-only">This firmware does not implement host control of the bar — verified on hardware (2026-12-24): no read block changes when the bar cycles, and the documented platform light-box/side-light writes are rejected with no effect. The official driver's light-bar option disconnects this keyboard too. So there is deliberately <strong>no light-bar control in this app</strong> and no light-bar write can be sent; Fn + Enter is the control. Details: <span class="mono">docs/light-bar.md</span>.</p>
@@ -197,14 +198,14 @@
   <div class="row spread panel-head">
     <h2>Per-key RGB painting</h2>
     <div class="row toolbar">
-      <button id="loadPerKey" disabled>Load from keyboard</button>
+      <button id="loadPerKey" class="ak820-only" disabled>Load from keyboard</button>
       <button id="applyPerKey" class="primary" disabled>Apply per-key colours</button>
-      <button id="restorePerKey" disabled>Restore original</button>
+      <button id="restorePerKey" class="ak820-only" disabled>Restore original</button>
     </div>
   </div>
-  <p class="hint normal-only">Pick a preset or paint your own design (click or drag across keys), then Apply. Unpainted keys turn off.</p>
-  <p class="hint dev-only">Design a picture across the keys: pick a preset or paint your own (click, or drag across keys), tweak individual keys, then Apply. Painting works with no keyboard connected — design first, connect later. Apply writes the whole 512-byte table (cmd 24) through the usual gates (backup → confirm → echo → read-back), then switches the effect to per-key mode. Keys you leave unpainted are written black/off, so Load from keyboard first if you want to edit what's already stored. Slot positions use the same hardware-verified layout map as remapping, so painted keys are the physical keys that light up.</p>
-  <div class="card controls-card">
+  <p class="hint normal-only">Pick a preset or paint your own design (click or drag across keys), then Apply. Unpainted keys turn off. Presets are the same on every keyboard.</p>
+  <p class="hint dev-only">One preset list and toolbar for all keyboards: presets are computed from the connected board's geometry with the same definitions, so flag/heart/WASD/etc. look the same on AK820 and F75 Max. Painting works with no keyboard connected. AK820 Apply writes the gated 512-byte table (cmd 24) + per-key mode; F75 Max Apply sends the ACK-gated 04 23 table. Unpainted keys are written black/off.</p>
+<div class="card controls-card">
   <div class="row toolrow">
     <label class="inline-label">Paint colour <input type="color" id="paintColor" value="#00c8ff"></label>
     <button id="toolPaint" class="tool active">🖌 Paint</button>
@@ -222,10 +223,11 @@
     <span class="hint">Selecting a preset previews it on the keys below. Set preset on keyboard applies it in one click.</span>
   </div>
   </div>
-  <div id="perKeyBoard" class="keyboard paintboard"></div>
+  <div id="perKeyBoard" class="keyboard paintboard ak820-only"></div>
+  <div id="f75PaintBoard" class="keyboard paintboard f75-only hidden"></div>
   <div class="card controls-card">
     <h3>My presets</h3>
-    <p class="hint">Load a saved preset onto the canvas, tweak it if you like, then Apply per-key colours at the top.</p>
+    <p class="hint">Load a saved preset onto the canvas, tweak it if you like, then Apply per-key colours at the top. Saved presets work on both keyboards.</p>
     <div id="designList"></div>
   </div>
   <p id="perKeyStatus" class="mono" role="status">Pick a preset or paint your design.</p>
@@ -234,14 +236,14 @@
 <section id="tab-macros" class="panel hidden">
   <h2>Macros</h2>
   <p class="hint normal-only">A macro plays a recorded sequence of keys when you press one key. Follow the 3 steps.</p>
-  <p class="hint dev-only">Macros are stored on the keyboard (cmd 0x15 read / 0x25 write, documented AA layout) and played by binding a key to <em>Macro N</em> in the Keys tab. Image capped at 912 bytes with backup → confirm → echo → read-back gates. Macro names are kept in this app only.</p>
+  <p class="hint dev-only">Macros are stored on the keyboard (cmd 0x15 read / 0x25 write, documented AA layout) and played by binding a key to <em>Macro N</em> in the Keys tab. Image capped at 912 bytes with backup → echo → read-back gates. Macro names are kept in this app only.</p>
   <div class="row toolbar dev-only">
     <button id="macroRead" disabled>Read macros from keyboard</button>
     <button id="macroApply" class="primary" disabled>Write macros to keyboard…</button>
     <button id="macroRestore" disabled>Restore original</button>
   </div>
   <p id="macroStatus" class="mono">Connect the keyboard — your macros load automatically.</p>
-  <div class="card macro-step">
+<div class="card macro-step">
     <h3>Your macros</h3>
     <div id="macroList"></div>
   </div>
@@ -259,7 +261,7 @@
   </div>
   <div class="card macro-step">
     <h3>Step 2 — Save to keyboard</h3>
-    <label>Macro slot (0–19) <input type="number" id="macroRecordSlot" min="0" max="19" step="1" value="0"></label>
+    <label>Macro slot (<span class="macro-slot-range">0–19</span>) <input type="number" id="macroRecordSlot" min="0" max="19" step="1" value="0"></label>
     <label>Name (optional) <input id="macroRecordName" placeholder="e.g. Copy-paste"></label>
     <button id="macroRecordSave" class="primary macro-big" disabled>Save to keyboard</button>
   </div>
@@ -270,7 +272,7 @@
   </div>
   <details class="card macro-step">
     <summary>Or type text instead</summary>
-    <label>Macro slot (0–19) <input type="number" id="macroSlot" min="0" max="19" step="1" value="0"></label>
+    <label>Macro slot (<span class="macro-slot-range">0–19</span>) <input type="number" id="macroSlot" min="0" max="19" step="1" value="0"></label>
     <label>Name (optional) <input id="macroName" placeholder="e.g. Email signature"></label>
     <label>Text to type <input id="macroText" placeholder="Hello!"></label>
     <label>Delay between keys (ms) <input type="number" id="macroDelay" min="5" max="1000" step="5" value="30"></label>
@@ -292,16 +294,19 @@
     </div>
     <div class="card">
       <h3>Keyboard</h3>
-      <label>Return rate (polling) <select id="sysReportRate"><option value="3">1000 Hz</option><option value="4">2000 Hz</option><option value="5">4000 Hz</option><option value="6">8000 Hz</option></select></label>
+      <label class="ak820-only">Return rate (polling) <select id="sysReportRate"><option value="3">1000 Hz</option><option value="4">2000 Hz</option><option value="5">4000 Hz</option><option value="6">8000 Hz</option></select></label>
       <label>Key response time (1–5) <input type="number" id="sysKeyDelay" min="1" max="5" step="1" value="2"></label>
-      <p class="hint normal-only">Changing the return rate briefly disconnects the keyboard.</p>
+      <label class="f75-only hidden"><input type="checkbox" id="f75FnSwitch"> Fn switch</label>
+      <label class="f75-only hidden">Sleep <select id="f75Sleep"><option value="0">Never</option><option value="1">1 min</option><option value="5" selected>5 min</option><option value="30">30 min</option></select></label>
+      <p class="hint normal-only ak820-only">Changing the return rate briefly disconnects the keyboard.</p>
+      <p class="hint">Win lock: Fn+Win on keyboard.</p>
       <div class="row">
         <button id="systemApply" class="primary" disabled>Apply</button>
       </div>
       <p id="systemStatus" class="mono">Connect the keyboard to see current settings.</p>
     </div>
   </div>
-  <div class="card dev-only controls-card">
+<div class="card dev-only controls-card ak820-only">
     <h3>Developer system options</h3>
     <p class="hint">Game-mode block (read 0x11 / write 0x21, 56 B, bundle-documented layout; test unit reads polling 8000 Hz, keyDelay 2, Windows). Writes send the whole block built from a fresh read, changing only the fields shown — unknown, Hall-effect and sleep bytes are preserved exactly. <strong>Sleep is display-only</strong>: its encoding is unresolved (minutes vs preset index), so this app will not write it. Polling-rate changes re-enumerate USB — expect a disconnect/reconnect. One field at a time for first tests.</p>
     <div class="grid2">
@@ -310,9 +315,6 @@
         <label>Knob press mode <select id="sysPushButton"><option value="0">Volume</option><option value="1">Keyboard brightness</option><option value="2">Screen brightness</option></select></label>
       </div>
       <div>
-        <label><input type="checkbox" id="sysLockWin"> Lock Win key</label>
-        <label><input type="checkbox" id="sysLockAltTab"> Lock Alt+Tab</label>
-        <label><input type="checkbox" id="sysLockAltF4"> Lock Alt+F4</label>
         <p class="hint">Screen clock format: no 12/24-hour option — this firmware always displays 24-hour style (verified 2026-12-24: both format-byte values still showed 00:45 after clock sync). Clock sync itself is in the Screen tab.</p>
         <label><input type="checkbox" id="sysNkro"> NKRO switch</label>
         <label><input type="checkbox" id="sysWakeup"> Single-key wakeup</label>
@@ -338,29 +340,22 @@
     <div class="card">
       <h3>Image / GIF upload <span class="tag">USB-C only</span></h3>
       <p class="hint normal-only">USB-C only. May replace the factory screen animation.</p>
-      <p class="hint dev-only" id="screenHint">Verified on hardware (2026-12-24): the calibration still and a GIF both display correctly at 128×128. Uploads go over the FF67 channel (cmd 50), which the 2.4GHz dongle does not expose — plug in USB-C for screen image/GIF (everything else works over the dongle). An upload may replace the factory screen animation; recovery may require the official driver or a keyboard reset combo.</p>
+      <p class="hint dev-only ak820-only" id="screenHint">Verified on hardware (2026-12-24): the calibration still and a GIF both display correctly at 128×128. Uploads go over the FF67 channel (cmd 50), which the 2.4GHz dongle does not expose — plug in USB-C for screen image/GIF (everything else works over the dongle). An upload may replace the factory screen animation; recovery may require the official driver or a keyboard reset combo.</p>
       <div id="screenDrop" class="dropzone" tabindex="0">
         <strong>Drop an image or GIF here</strong>
         <span>or click to pick a file</span>
         <input type="file" id="screenFile" accept="image/*" hidden>
       </div>
       <p id="screenInfo" class="hint">No file chosen yet.</p>
-      <label class="dev-only">Geometry
-        <select id="screenGeom">
-          <option value="128x128" selected>128 × 128 (best-supported for AK820 TFT)</option>
-          <option value="240x135">240 × 135 (AK980-class TFT)</option>
-          <option value="160x80">160 × 80 (unsupported guess)</option>
-        </select>
-      </label>
       <label>Frame delay (ms) <input type="number" id="frameDelay" value="100" min="20" max="1000" step="10"></label>
       <label><input type="checkbox" id="screenAck"> I understand this may replace the factory screen</label>
       <div class="row">
         <button id="uploadScreen" class="primary" disabled>Upload</button>
         <button id="clearScreenFile" disabled>Cancel selection</button>
-        <button id="uploadCalibration" class="primary dev-only" disabled>Step 1 · Upload calibration still…</button>
+        <button id="uploadCalibration" class="primary dev-only" disabled>Upload calibration still…</button>
         <button id="cancelUpload" disabled>Cancel</button>
       </div>
-      <p class="hint dev-only"><strong>Test this first:</strong> the calibration still is a generated pattern (colour bars R G B W C M Y K on top, red/green/blue/white quadrants, distinct corner blocks, centre cross) sent as a duplicated still. One upload shows whether geometry, orientation and colour order are right — compare the panel with the preview below. A 1-frame GIF/still is duplicated to 2 identical frames automatically (the old 1-frame header rendered black on the test unit, 2026-12-23, despite all packets acking).</p>
+      <p class="hint dev-only">Calibration still (128×128, hardware-verified geometry): a generated pattern (colour bars R G B W C M Y K on top, red/green/blue/white quadrants, distinct corner blocks, centre cross) sent as a duplicated still, for checking orientation and colour order against the preview below. A 1-frame GIF/still is duplicated to 2 identical frames automatically (the old 1-frame header rendered black on the test unit, 2026-12-23, despite all packets acking).</p>
       <progress id="uploadProgress" max="100" value="0" class="hidden"></progress>
       <p id="screenStatus" class="mono"></p>
       <div class="preview-wrap"><canvas id="screenPreview" width="128" height="128"></canvas><span class="hint dev-only">Preview = exactly what will be encoded (RGB565, centre-fit)</span></div>
@@ -401,17 +396,18 @@
       <div class="row">
         <button id="scan">Request device…</button>
         <button id="granted">List granted devices</button>
-        <button id="dongleScan">Scan dongle candidates…</button>
-        <button id="dongleProbe" disabled>Dongle read-only probe v2 (FF80 AA 10)…</button>
-        <button id="dongleReads" disabled>Dongle config reads (effect + keymaps)…</button>
+        <button id="dongleScan" class="ak820-only">Scan dongle candidates…</button>
+        <button id="dongleProbe" class="ak820-only" disabled>Dongle read-only probe v2 (FF80 AA 10)…</button>
+        <button id="dongleReads" class="ak820-only" disabled>Dongle config reads (effect + keymaps)…</button>
+        <button id="f75Probe" class="f75-only hidden" disabled>Aula F75 Max FF13 probe (read-only)…</button>
       </div>
       <pre id="deviceOut">No device inspected yet.</pre>
     </div>
     <div class="card">
       <h3>Read-only dump &amp; log</h3>
       <div class="row">
-        <button id="readAll" disabled>Read ALL config (read-only)</button>
-        <button id="listen" disabled>Start passive listen</button>
+        <button id="readAll" class="ak820-only" disabled>Read ALL config (read-only)</button>
+        <button id="listen" class="ak820-only" disabled>Start passive listen</button>
         <button id="copyLog" disabled>Copy log</button>
         <button id="clearLog">Clear log</button>
       </div>
@@ -422,16 +418,17 @@
 
 <section id="tab-about" class="panel hidden">
   <h2>About</h2>
-  <p><strong>AK820 Configurator v3.0.0</strong> — offline configurator for the Ajazz AK820 V2 Pro, over USB-C and the 2.4GHz dongle. No account, no browser tab.</p>
+  <p><strong>AK820 Configurator v3.4.1</strong> — offline configurator for the Ajazz AK820 V2 Pro (USB-C and 2.4GHz dongle). Keyboards are recognised automatically and use the same interface; only the internal protocol changes per model. Ajazz AK820 V2 Pro and Aula F75 Max are auto-detected and share this interface. F75 Max lighting, per-key, remap, macros, screen and system settings (sleep/response/Fn) are hardware-verified; Win/Alt locks on both keyboards are Fn+Win on the keyboard (host lock writes do not take on either test unit). No account, no browser tab.</p>
   <p>Unofficial project. Not affiliated with or endorsed by Ajazz. No Ajazz logos or assets are used. Keep the official web driver (ajazz.driveall.cn) bookmarked as your recovery path.</p>
   <div class="dev-only">
   <h3>Safety model</h3>
   <ul>
     <li>Only allowlisted AA/55 commands can be built; firmware flashing, factory reset and bootloader commands do not exist in this app.</li>
-    <li>Every write: automatic backup → fresh read → confirmation with before/after → whole-table write → echo check → read-back verification → restore available.</li>
+    <li>Every write: automatic backup → fresh read → whole-table write → echo check → read-back verification → restore available.</li>
     <li>Any mismatch closes the write gate instead of retrying blindly.</li>
     <li>Knob, Fn and tail keymap slots are protected; firmware-function entries are never introduced or moved.</li>
-    <li>Screen upload is experimental-gated and wired-only (FF67 absent on dongle); clock sync has no read-back and says so.</li>
+    <li>Screen upload is wired-only (FF67 absent on dongle); clock sync has no read-back and says so.</li>
+    <li>Win lock is Fn + Win only on both keyboards: F75 Max host lock paths (0x17 settings, 0x07 game-mode) ACK but do not lock (verified 2026-12-25), and the AK820 game-mode lock byte likewise does not lock Win on the test unit (reported 2026-12-25), so no lock controls are shown for either. AK820 Fn disable/switch (system byte 2) is documented but semantics unverified and not exposed; the byte is preserved on writes.</li>
     <li>The light bar is Fn + Enter only: this firmware rejects host light-bar writes (verified), so the app contains no light-bar write path at all.</li>
     <li>Unknown keyboards are discovery-only: identity and usage pages are reported, writes stay disabled until a profile exists.</li>
     <li>Dongle config (FF80) uses the identical gates at 24-byte chunks; FF70 is never probed.</li>
@@ -462,6 +459,7 @@
 <script src="../src/protocol.js"></script>
 <script src="../src/designs.js"></script>
 <script src="../src/registry.js"></script>
+<script src="../src/aula-ff13.js"></script>
 <script src="layout.js"></script>
 <script src="app.js"></script>
 </body>

@@ -1226,7 +1226,6 @@ function directionLabels(mode) {
  * exactly from the fresh read. HE bytes
  * 8/9/11/14 and all reserved bytes are preserved from the fresh read. */
 const SYSTEM_OPTION_FIELDS = {
-  gameModeLocks: { byte: 1, min: 0, max: 7 },      // bit0 Win, bit1 Alt+Tab, bit2 Alt+F4
   keyDelay: { byte: 4, min: 1, max: 5 },           // debounce index
   reportRate: { byte: 5, values: [3, 4, 5, 6] },   // 1K/2K/4K/8K Hz; re-enumerates USB
   systemMode: { byte: 6, min: 0, max: 3 },         // Win/macOS/iOS/Android
@@ -1239,7 +1238,7 @@ function parseSystemOptions(bytes) {
   const b = Array.from(bytes || []);
   if (b.length < 56) return { ok: false };
   const out = { ok: true, rawHex: toHex(b.slice(0, 56)),
-    sleepTimeRaw: b[3], fnSwitch: b[2], clockFmtRaw: b[7],
+    sleepTimeRaw: b[3], fnSwitch: b[2], gameModeLocks: b[1], clockFmtRaw: b[7],
     wirelessReportRate: b[18] | (b[19] << 8),
     powerMode: b[20], officeMode: b[23], lightPositionControl: b[24] };
   for (const [k, f] of Object.entries(SYSTEM_OPTION_FIELDS)) out[k] = b[f.byte];

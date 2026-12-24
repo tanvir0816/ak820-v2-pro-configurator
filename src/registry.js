@@ -82,6 +82,54 @@ const __registryExports = (() => {
       // unknown devices) still require wizard verification.
       slotMapVerified: true,
     },
+    {
+      // Profile #2 (v3.1.0): auto-detected, READ-ONLY until the FF13
+      // probe ACKs on Tanvir's unit (discovery 2026-12-24: "AULA
+      // F75Max" 0C45:800A, FF68 screen collection seen; AK820 AA
+      // reads got no reply because the command channel is FF13
+      // feature reports, not FF68). Every write feature stays off
+      // and writesVerified false until hardware-verified per feature.
+      id: 'aula-f75-max',
+      name: 'Aula F75 Max',
+      vendor: 'Aula',
+      protocolFamily: 'sonix-ff13',
+      readOnly: false,
+      writesVerified: true, // verified per feature below (2026-12-24/25)
+      experimentalFeatures: [],
+      verifiedFeatures: ['lighting','perKey','keys','macros','screen','system'], // hardware-verified 2026-12-24/25; system = sleep/response/Fn (Win/Alt host locks do not take — Fn+Win only, see docs/aula-f75-max.md)
+      transports: [
+        {
+          kind: 'wired',
+          vendorId: 0x0c45,
+          productId: 0x800a,
+          usagePage: 0xff13,       // command channel (64-byte feature reports)
+          usage: null,             // usage not yet observed on Tanvir's unit
+          screenUsagePage: 0xff68, // screen channel (4096-byte output reports)
+          screenUsage: 0x0061,     // observed in his discovery report
+        },
+      ],
+      features: {
+        keys: true, // hardware-verified on Tanvir unit
+        lighting: true, // hardware-verified on Tanvir unit
+        perKey: true, // hardware-verified on Tanvir unit
+        macros: true, // hardware-verified on Tanvir unit
+        screen: true, // hardware-verified on Tanvir unit
+        system: true, // verified sleep/response/Fn; locks Fn+Win only
+        profiles: false,
+        backup: false,
+        dongle: false,
+        musicalRhythm: false,
+        liveMirror: false,
+        lightBar: false,
+        lightBarHostControl: false,
+        lightBarFnOnly: false,
+      },
+      screen: { width: 128, height: 128, wiredOnly: true, usagePage: 0xff68 },
+      effects: 20, // documented; not enabled until verified
+      macros: { slots: 100, maxImageBytes: 0 }, // documented count only
+      layout: 'aula-f75-max', // LED-number slots, community-documented
+      slotMapVerified: false,
+    },
   ];
 
   // Registry data is the write gate, so it is immutable at runtime:
@@ -212,8 +260,12 @@ const __registryExports = (() => {
             matchedBy,
             interfaceKind,
             commandInterface: interfaceKind === 'command',
-            readOnly: false,
-            writesAllowed: true,
+            // A recognised but not-yet-verified profile (F75 Max)
+            // matches for identification yet stays read-only.
+            readOnly: profile.readOnly === true,
+            writesAllowed: profile.readOnly !== true &&
+              (profile.writesVerified !== false ||
+               (profile.experimentalFeatures || []).length > 0),
             device: {
               vendorId: norm.vendorId, productId: norm.productId,
               productName: norm.productName, usagePages: norm.usagePages.slice(),
@@ -372,11 +424,21 @@ const __registryExports = (() => {
    * still apply, and a screen-only interface (interfaceKind
    * 'screen') must not be sent command-channel frames.
    */
-  function writesAllowed(match) {
+  function writesAllowed(match, feature) {
     try {
       if (!match || typeof match !== 'object' || match.known !== true) return false;
       const profile = match.profile;
       if (!profile || !PROFILES.includes(profile)) return false;
+      if (profile.readOnly === true) return false;
+      // Per-feature gate: unverified profile may write only its
+      // experimental features (F75 Max: lighting in v3.2.0).
+      if (arguments.length > 1 && arguments[1]) {
+        if (profile.writesVerified !== false) return featureEnabled(match, arguments[1]);
+        return ((profile.experimentalFeatures || []).includes(arguments[1]) || (profile.verifiedFeatures || []).includes(arguments[1])) &&
+          featureEnabled(match, arguments[1]);
+      }
+      if (profile.writesVerified === false &&
+          !(profile.experimentalFeatures || []).length) return false;
       return profile.transports.some((t) => t.kind === match.transportKind);
     } catch {
       return false;
@@ -435,7 +497,11 @@ const __registryExports = (() => {
       lines.push('',
         best.known
           ? 'Status: known device (' + best.profile.name + ' via ' +
-            best.transportKind + ').'
+            best.transportKind + ')' +
+            (best.readOnly
+              ? ' — recognised automatically, read-only until ' +
+                'hardware verification enables writes.'
+              : '.')
           : 'Status: unknown device — no profile matched, so the ' +
             'configurator stays read-only and attempts no writes.',
         'To request support for an unknown keyboard, share this report ' +

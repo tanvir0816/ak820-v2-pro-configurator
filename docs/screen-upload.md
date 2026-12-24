@@ -33,7 +33,7 @@ Our encoding matches every AA/FF67 source found, byte for byte:
 | Pixels | RGB565 little-endian, row-major | same | same |
 | Tail padding | zeros in final packet | zeros | `FF` to whole 4096 B blocks |
 | Ack | `55 41` per packet, 2 s timeout | same; ack = delivery only, not acceptance | `01 5A 02` per block + commit checksum |
-| Geometry | 128×128 default (selectable) | 128×128 proven on AK820 Pro FF67 boards | 128×128 |
+| Geometry | 128×128 fixed (hardware-verified; selector removed v3.4.0) | 128×128 proven on AK820 Pro FF67 boards | 128×128 |
 | Commit packet | none | none described | `04 02` required |
 
 Sources: vendor web-driver `Rt()`/`setTftUserAnimation` as documented

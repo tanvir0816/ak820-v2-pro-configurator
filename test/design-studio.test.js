@@ -237,7 +237,7 @@ test('design studio: preset -> save -> restart -> load saved preset -> main Appl
   // Session 1: load preset offline, save it.
   let app = boot(storage, kb);
   assert.strictEqual(app.$('presetSel').children.length, 1, 'built-in optgroup only before saving');
-  assert.strictEqual(app.$('presetSel').children[0].children.length, 9, 'built-in presets populated');
+  assert.strictEqual(app.$('presetSel').children[0].children.length, 4, 'built-in presets populated');
   app.$('presetSel').value = 'bangladesh-flag';
   await app.$('applyPreset').click();
   app.$('designName').value = 'My flag';
@@ -372,7 +372,7 @@ test('developer mode: default off hides dev UI, toggle persists, log still recor
   assert.strictEqual(app.$('deviceMeta').classList.contains('dev-only'), true);
   assert.ok(app.$('probeOut'), 'log node stays in DOM while hidden');
   assert.ok(app.$('wizardTest') && app.$('probeScan'), 'wizard/probe nodes stay in DOM');
-  assert.match(app.$('probeOut').textContent, /v3.0.0 ready/, 'log records in normal mode');
+  assert.match(app.$('probeOut').textContent, /v3.4.1 ready/, 'log records in normal mode');
   assert.ok(app.$('slotGate').innerHTML === '' || /locked for this keyboard/.test(app.$('slotGate').innerHTML), 'no remap-ready line in normal mode');
 
   // Toggle ON: body class + persistence.
@@ -528,7 +528,7 @@ test('developer mode: staged remap flow still works exactly as before', async ()
   await app.$('applyKeymap').click();
   await tick(); await tick();
   assert.strictEqual(kb.blocks[0x12][49 * 4 + 2], 0x05, 'A slot now sends B (usage 0x05)');
-  assert.ok((app.sandbox._confirms || 0) > confirmsBefore, 'dev flow still confirms');
+  assert.strictEqual(app.sandbox._confirms || 0, confirmsBefore, 'dev staged apply: no confirm, same as Aula (v3.3.3)');
   assert.strictEqual(app.$('gateBanner').classList.contains('hidden'), true, 'gate stays open');
 });
 
@@ -658,7 +658,7 @@ test('v2.6 theme: Dark/Light toggle persists and applies body class', async () =
   assert.strictEqual(JSON.parse(storage.getItem('ak820.theme')), 'dark');
 });
 
-test('v2.6 system: normal Apply writes only return rate + response, other bytes preserved', async () => {
+test('v2.6 system: normal Apply writes return rate + response + locks, other bytes preserved', async () => {
   const storage = makeStorage();
   const kb = makeKeyboard();
   // Distinctive values in every other field/byte.
@@ -678,7 +678,7 @@ test('v2.6 system: normal Apply writes only return rate + response, other bytes 
   // Even with stale/different hidden dev-field values, normal Apply
   // must not touch them.
   app.$('sysSystemMode').value = '3';
-  app.$('sysLockWin').checked = false;
+  // Locks are shared normal controls now (v3.3.2); leave as loaded.
   app.$('sysNkro').checked = false;
   app.$('sysReportRate').value = '3';
   app.$('sysKeyDelay').value = '5';

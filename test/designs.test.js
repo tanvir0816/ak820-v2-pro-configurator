@@ -40,7 +40,7 @@ test('v1.3 Bangladesh flag: green field, red disc left of centre', () => {
   assert.ok(redKeys.every((k) => k.row >= 1 && k.row <= 4));
 });
 
-test('v1.3 presets: heart/gradient/checkerboard/wasd/rainbow shapes', () => {
+test('v1.3 presets: heart/checkerboard/wasd shapes', () => {
   const heart = D.buildPreset('heart', L.KEYS, board);
   const lit = Object.values(heart).filter((v) => v[0] === 0xff).length;
   assert.ok(lit >= 25 && lit <= 55, 'heart lit ' + lit);
@@ -48,9 +48,6 @@ test('v1.3 presets: heart/gradient/checkerboard/wasd/rainbow shapes', () => {
   // Every non-heart key is pure black (off), never dimly lit.
   for (const rgb of Object.values(heart))
     assert.ok(rgb[0] === 0xff || (rgb[0] === 0 && rgb[1] === 0 && rgb[2] === 0));
-
-  const grad = D.buildPreset('gradient', L.KEYS, board);
-  assert.notDeepStrictEqual(grad[keyByLabel('Esc').id], grad[keyByLabel('PgUp').id]);
 
   const checker = D.buildPreset('checkerboard', L.KEYS, board);
   assert.notDeepStrictEqual(checker[keyByLabel('Q').id], checker[keyByLabel('W').id]);
@@ -63,10 +60,6 @@ test('v1.3 presets: heart/gradient/checkerboard/wasd/rainbow shapes', () => {
     assert.deepStrictEqual(wasd[keyByLabel(label).id], [0xff, 0x6b, 0x35]);
   assert.deepStrictEqual(wasd[keyByLabel('↑').id], [0x00, 0xc8, 0xff]);
   assert.notDeepStrictEqual(wasd[keyByLabel('W').id], wasd[keyByLabel('Q').id]);
-
-  const rows = D.buildPreset('rainbow-rows', L.KEYS, board);
-  assert.deepStrictEqual(rows[keyByLabel('Q').id], rows[keyByLabel('P').id]); // same row
-  assert.notDeepStrictEqual(rows[keyByLabel('Q').id], rows[keyByLabel('A').id]);
 
   assert.throws(() => D.buildPreset('nope', L.KEYS, board), /Unknown preset/);
 });
@@ -106,7 +99,7 @@ test('v1.3 byte diff: offsets only', () => {
 });
 
 test('v2.4 preset off-backgrounds are pure black, coloured backgrounds stay', () => {
-  for (const id of ['heart', 'checkerboard', 'wasd-arrows', 'game-fps', 'game-lol', 'game-office']) {
+  for (const id of ['heart', 'checkerboard', 'wasd-arrows']) {
     const d = D.buildPreset(id, L.KEYS, board);
     assert.ok(Object.values(d).some((v) => v[0] === 0 && v[1] === 0 && v[2] === 0), id + ' has off keys');
     for (const rgb of Object.values(d))

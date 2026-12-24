@@ -106,6 +106,10 @@ button.tab.active .tab-ico{color:var(--accent)}
 .banner{margin:22px 32px 0;padding:14px 18px;border-radius:12px;background:var(--banner-bg);
   border:1px solid var(--banner-border);color:var(--banner-text);font-size:14px;line-height:1.55}
 .hidden{display:none!important}
+/* Only the connected profile's board/controls show (v3.3.2): body
+   data-profile is set by applyProfileMatch on every connect/disconnect. */
+body[data-profile="aula-f75-max"] .ak820-only{display:none!important}
+body:not([data-profile="aula-f75-max"]) .f75-only{display:none!important}
 main{padding:30px clamp(16px,3vw,36px) 16px;width:100%;min-width:0;max-width:1280px;margin:0 auto}
 .panel{background:color-mix(in srgb,var(--panel) 96%,transparent);border:1px solid var(--border);border-radius:20px;
   padding:32px clamp(20px,3vw,36px);box-shadow:var(--shadow)}
@@ -179,6 +183,7 @@ progress{width:100%;height:18px;margin:12px 0;accent-color:var(--accent)}
   border-radius:18px;background:var(--inset);border:1px solid var(--border);
   box-shadow:inset 0 1px 0 rgba(255,255,255,.04)}
 .keyboard .rowbreak{flex-basis:100%;height:0}
+.keyboard .kb-row{display:flex;flex-basis:100%;width:100%;gap:clamp(3px,.55vw,6px)}
 .key{flex:1 1 0;min-width:0;height:clamp(42px,5.2vw,58px);padding:4px 1px;overflow:hidden;
   display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
   background:linear-gradient(180deg,var(--key-top),var(--key-bottom));border:1px solid var(--key-border);border-radius:9px;

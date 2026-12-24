@@ -58,54 +58,9 @@ const PRESETS = [
     },
   },
   {
-    id: 'gradient', name: 'Gradient (left → right)',
-    color(key, board) {
-      const t = board.width > 1 ? key.cx / board.width : 0;
-      const stops = [[0x00, 0xc8, 0xff], [0x7c, 0x4d, 0xff], [0xff, 0x2e, 0x9e]];
-      return t < 0.5 ? mixRgb(stops[0], stops[1], t * 2)
-        : mixRgb(stops[1], stops[2], (t - 0.5) * 2);
-    },
-  },
-  {
-    id: 'rainbow-rows', name: 'Rainbow rows',
-    color(key, board) {
-      return hslToRgb((key.row / Math.max(1, board.height)) * 300, 1, 0.55);
-    },
-  },
-  {
     id: 'checkerboard', name: 'Checkerboard',
     color(key) {
       return (key.row + key.col) % 2 === 0 ? [0x00, 0xe6, 0xa0] : [0, 0, 0];
-    },
-  },
-  {
-    // Official Fn+1/2/3 game-lighting sets (AK820 manual): FPS, LOL and
-    // 37-key office. As Design Studio presets they can be painted,
-    // tweaked and applied through the gated per-key path; whether the
-    // firmware's own Fn+1/2/3 slots are the same table is unverified.
-    id: 'game-fps', name: 'Game · FPS (official Fn+1 set)',
-    color(key) {
-      if (['W', 'A', 'S', 'D'].includes(key.label)) return [0xff, 0x6b, 0x35];
-      if (['1', '2', '3', '4', '5', '6', '7', 'Esc'].includes(key.label)) return [0xff, 0xff, 0xff];
-      return [0, 0, 0];
-    },
-  },
-  {
-    id: 'game-lol', name: 'Game · LOL (official Fn+2 set)',
-    color(key) {
-      if (['Q', 'W', 'E', 'R', 'D', 'F', 'B'].includes(key.label)) return [0x00, 0xc8, 0xff];
-      if (['G', 'V', 'Ctrl', 'Alt', 'Tab', 'Space', '1', '2', '3', '4', '5', 'Esc'].includes(key.label))
-        return [0xff, 0xff, 0xff];
-      return [0, 0, 0];
-    },
-  },
-  {
-    id: 'game-office', name: 'Game · Office 37-key (official Fn+3 set)',
-    color(key) {
-      if (/^[A-Z]$/.test(key.label)) return [0xff, 0xff, 0xff];
-      if (['[', ']', ';', "'", ',', '.', '/', 'Space', 'Enter', 'Bksp'].includes(key.label))
-        return [0x00, 0xe6, 0xa0];
-      return [0, 0, 0];
     },
   },
   {

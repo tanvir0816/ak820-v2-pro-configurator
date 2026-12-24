@@ -51,8 +51,9 @@ test('v1.5 system options decode, whitelist, sleep/HE preserved', () => {
   const o = p.parseSystemOptions(cur);
   assert.strictEqual(o.reportRateHz, 8000);
   assert.strictEqual(o.sleepTimeRaw, 5);
-  const next = p.buildSystemOptionsBytes(cur, { reportRate: 3, gameModeLocks: 5, keyDelay: 4 });
-  assert.strictEqual(next[5], 3); assert.strictEqual(next[1], 5); assert.strictEqual(next[4], 4);
+  cur[1]=5; const next = p.buildSystemOptionsBytes(cur, { reportRate: 3, keyDelay: 4 });
+  assert.strictEqual(next[5], 3); assert.strictEqual(next[1], 5, 'lock byte preserved, not editable v3.3.7');
+  assert.throws(() => p.buildSystemOptionsBytes(cur, { gameModeLocks: 0 }), /not editable/); assert.strictEqual(next[4], 4);
   assert.strictEqual(next[3], 5, 'sleep untouched');
   assert.strictEqual(next[7], 1, 'clock-format byte preserved (firmware ignores it, verified 2026-12-24)');
   assert.strictEqual(o.clockFmtRaw, 1);
@@ -79,15 +80,7 @@ test('v1.5 second colour, direction labels, profile switch guard', () => {
   assert.strictEqual(p.verifyProfileSwitchReply(Uint8Array.from([0x55, 0x90, 1]), 2), false);
 });
 
-test('v1.5 game presets + spectrum frame', () => {
-  const board = { width: L.boardWidth, height: L.boardHeight };
-  for (const id of ['game-fps', 'game-lol', 'game-office']) {
-    const preset = D.buildPreset(id, L.KEYS, board);
-    assert.ok(Object.keys(preset).length >= 80, id);
-  }
-  const fps = D.buildPreset('game-fps', L.KEYS, board);
-  const w = L.KEYS.find((k) => k.label === 'W');
-  assert.deepStrictEqual(fps[w.id], [0xff, 0x6b, 0x35]);
+test('v1.5 spectrum frame', () => {
   const colors = D.spectrumColors(L.KEYS, (k) => L.slotFor(k),
     Array(16).fill(1), L.boardWidth);
   assert.ok(Object.keys(colors).length >= 80);

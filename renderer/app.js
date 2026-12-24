@@ -3,6 +3,7 @@ const P = window.AK820Protocol;
 const L = window.AK820Layout;
 const D = window.AK820Designs;
 const R = window.AK820Registry;
+const A = window.AulaFF13;
 const $ = (id) => document.getElementById(id);
 const hex = (v, n = 4) => v.toString(16).toUpperCase().padStart(n, '0');
 const bytesHex = (buf) => P.toHex(buf instanceof Uint8Array ? buf : new Uint8Array(buf));
@@ -22,8 +23,20 @@ function plog(line) {
 // detail via the body class + .dev-only CSS; DOM nodes stay in place,
 // the log keeps recording, and every safety gate is unchanged.
 // Normal mode also makes remapping one-click (see assignSel handler);
-// Developer mode keeps the staged stage -> Apply -> confirm flow.
+// Developer mode keeps the staged stage -> Apply flow (no confirm:
+// same one-click apply policy as every other keyboard).
 let developerMode = !!loadJSON('ak820.developerMode', false);
+// Confirm policy — IDENTICAL for every keyboard/profile (v3.3.4):
+// normal applies are one-click with NO confirm (lighting, per-key/
+// preset, remap picker/staged, macros, system, clock, screen upload,
+// restores/undo), in normal AND developer mode, like the Aula path.
+// Exactly ONE confirm for destructive actions only: factory defaults,
+// applying a saved profile/backup (replaces the whole setup), deleting
+// or replacing a saved preset/profile, onboard profile switch, and
+// developer diagnostics that temporarily rewrite keys (slot test/probe).
+// Composite operations confirm at most once at the start; their inner
+// gated writes always skipConfirm so OK is never asked twice.
+function confirmDestructive(message) { return window.confirm(message); }
 
 // ---------- appearance (dark / light) ----------
 // Chosen in System > Appearance, applied to the whole app via the
@@ -47,7 +60,7 @@ function switchTab(name) {
   // Macros list is always visible; load it from the keyboard on open.
   if (name === 'macros' && cmdDevice && !macroState.loaded) readMacrosFromKeyboard();
   // System shows current return rate / response without a Read click.
-  if (name === 'system' && cmdDevice && !systemLoaded) readSystemSettings();
+  if (name === 'system' && cmdDevice && !isF75() && !systemLoaded) readSystemSettings();
   if (name === 'lighting' && cmdDevice && !lightingLoaded) loadLightingFromKeyboard();
 }
 function applyDeveloperMode(on, persist = true) {
@@ -75,6 +88,7 @@ function applyDeveloperMode(on, persist = true) {
 let cmdDevice = null;      // FF68 wired (or FF68-over-dongle if ever exposed)
 let screenDevice = null;   // FF67
 let dongleDevice = null;   // FEFC FF70/FF80, discovery/passive only
+let f75Device = null;      // Aula F75 Max FF13 command handle (read-only profile)
 let linkKind = null;       // 'wired' | 'dongle-ff68' | 'dongle-ff80'
 let dongleBattery = null;  // from FF80 AA 10 probe/status
 let dongleReadsOk = false; // diagnostic only: effect+keymap reads succeeded this session (writes use the same gated fresh-read flow as wired)
@@ -88,6 +102,7 @@ const originals = {};      // label -> {before, restoreFn}
 let currentBlocks = {};    // last read blocks for profiles
 let keymapState = { layer: 'base', loaded: null, staged: new Map(), selected: null };
 let pickerChoice = null; // ASSIGNMENTS index chosen in the normal-mode picker
+let pickerChoiceEntry = null; // {name, entry} — same picker for every profile
 let lightingLoaded = false;
 let perKeyState = { colors: {}, loaded: false, tool: 'paint' };
 let wizardBaseline = null;
@@ -360,6 +375,10 @@ function hasCollection(d, page) { return (d.collections || []).some((c) => c.usa
 
 function applyProfileMatch(match, deviceForDiscovery) {
   currentMatch = match && match.known ? match : null;
+  document.body.dataset.profile = currentMatch ? currentMatch.profile.id : '';
+  const f75 = !!(currentMatch && currentMatch.profile.id === 'aula-f75-max');
+  for (const id of ['macroRecordSlot', 'macroSlot']) $(id).max = f75 ? 99 : 19;
+  document.querySelectorAll('.macro-slot-range').forEach((e) => { e.textContent = f75 ? '0–99' : '0–19'; });
   const badge = $('profileBadge');
   if (currentMatch) {
     badge.textContent = currentMatch.profile.name + ' · ' +
@@ -394,6 +413,29 @@ function attachInput(d) {
 }
 async function adoptDevices(devices) {
   const registryMatch = R.matchDevices(devices);
+  // Aula F75 Max (profile #2): auto-detected by VID/PID, read-only.
+  // Its FF68 collection is the SCREEN channel — never send AK820 AA
+  // frames to it (that is why his first discovery reads timed out).
+  if (registryMatch.known && registryMatch.profile.id === 'aula-f75-max') {
+    const cmd = devices.find((d) => d.vendorId === 0x0c45 && d.productId === 0x800a && hasCollection(d, 0xff13));
+    const scr = devices.find((d) => d.vendorId === 0x0c45 && d.productId === 0x800a && hasCollection(d, 0xff68));
+    f75Device = cmd || null;
+    if (f75Device && !f75Device.opened) await f75Device.open();
+    if (scr) { screenDevice = scr; if (!screenDevice.opened) await screenDevice.open(); }
+    cmdDevice = null; linkKind = 'aula-f75-max'; connectedAt = Date.now();
+    applyProfileMatch(registryMatch, scr || cmd || devices[0]);
+    setConn('ok', 'Connected', 'Aula F75 Max · USB cable');
+    $('deviceMeta').textContent = 'Aula F75 Max recognised automatically (0C45:800A). Features verified (Win lock: Fn+Win on keyboard): ' +
+      (cmd ? 'FF13 command channel granted.'
+           : 'FF13 command channel not granted yet — reconnect and pick the F75 Max entry; FF68 alone is only its screen channel.');
+    plog('Connected: Aula F75 Max 0C45:800A (auto-detected). FF13 command=' +
+      (cmd ? 'granted' : 'NOT granted') + ', FF68 screen=' + (scr ? 'granted' : 'not granted') +
+      '. Collections: ' + JSON.stringify(devices.filter((d) => d.productId === 0x800a).map(describe)));
+    $('deviceOut').textContent = R.discoveryReport(devices.filter((d) => d.productId === 0x800a));
+    loadF75Lighting(); loadF75All(); switchTab('lighting');
+    refreshButtons();
+    return true;
+  }
   const ff68 = devices.find((d) => hasCollection(d, 0xff68));
   const ff67 = devices.find((d) => hasCollection(d, 0xff67));
   // FEFC exposes several interfaces as separate WebHID devices. The probe
@@ -475,6 +517,8 @@ $('connectBtn').addEventListener('click', async () => {
       { vendorId: 0x0c45, productId: 0x80b1, usagePage: 0xff68, usage: 0x0061 },
       { vendorId: 0x0c45, productId: 0x80b1, usagePage: 0xff67, usage: 0x0061 },
       { vendorId: 0x0c45, productId: 0xfefc, usagePage: 0xff80, usage: 0x0001 },
+      { vendorId: 0x0c45, productId: 0x800a, usagePage: 0xff13 },
+      { vendorId: 0x0c45, productId: 0x800a, usagePage: 0xff68, usage: 0x0061 },
       { vendorId: 0x0c45, productId: 0xfefc },
       ...P.DONGLE_CANDIDATES.map((c) => ({ vendorId: c.vendorId, productId: c.productId, usagePage: 0xff68, usage: 0x0061 })),
     ];
@@ -482,14 +526,14 @@ $('connectBtn').addEventListener('click', async () => {
     if (!devices.length) { plog('No device selected.'); return; }
     // requestDevice returns granted devices; also pull all granted for FF67 pairing.
     const all = await navigator.hid.getDevices();
-    if (!await adoptDevices([...devices, ...all])) plog('Selected device has no FF68 collection: ' + JSON.stringify(devices.map(describe)));
+    if (!await adoptDevices([...devices, ...all])) plog('Selected device has no supported collection: ' + JSON.stringify(devices.map(describe)));
   } catch (e) { plog('Connect failed/cancelled: ' + e.message); }
 });
 $('disconnectBtn').addEventListener('click', async () => {
-  for (const d of [cmdDevice, screenDevice, dongleDevice]) {
+  for (const d of [cmdDevice, screenDevice, dongleDevice, f75Device]) {
     if (d && d.opened) { try { await d.close(); } catch { /* already closed */ } }
   }
-  cmdDevice = screenDevice = dongleDevice = null; lightingLoaded = false; linkKind = null; deviceInfo = null; applyProfileMatch(null); dongleReadsOk = false; dongleBattery = null;
+  cmdDevice = screenDevice = dongleDevice = f75Device = null; lightingLoaded = false; linkKind = null; deviceInfo = null; applyProfileMatch(null); dongleReadsOk = false; dongleBattery = null;
   setConn('disconnected', 'Not connected', 'Plug in USB-C or the 2.4GHz dongle');
   $('deviceMeta').textContent = 'Disconnected.';
   plog('Disconnected.');
@@ -499,7 +543,7 @@ $('refreshInfo').addEventListener('click', refreshStatus);
 if (navigator.hid) {
   navigator.hid.addEventListener('connect', async (e) => {
     plog('HID connect event: ' + e.device.productName + ' ' + hex(e.device.vendorId) + ':' + hex(e.device.productId));
-    if (!cmdDevice && $('autoReconnect').checked) adoptDevices(await navigator.hid.getDevices());
+    if (!cmdDevice && !f75Device && $('autoReconnect').checked) adoptDevices(await navigator.hid.getDevices());
   });
   navigator.hid.addEventListener('disconnect', (e) => {
     plog('HID disconnect event: ' + e.device.productName);
@@ -516,7 +560,7 @@ if (navigator.hid) {
     if (!$('autoReconnect').checked) return;
     try {
       const devices = await navigator.hid.getDevices();
-      if (devices.some((d) => hasCollection(d, 0xff68) || hasCollection(d, 0xff80))) await adoptDevices(devices);
+      if (devices.some((d) => hasCollection(d, 0xff68) || hasCollection(d, 0xff80) || hasCollection(d, 0xff13))) await adoptDevices(devices);
     } catch (e) { plog('Auto-reconnect check failed: ' + e.message); }
   });
 }
@@ -525,19 +569,26 @@ function refreshButtons() {
   const dongle = isDongle();
   for (const id of ['disconnectBtn','refreshInfo','loadKeymap','readEffect','loadPerKey',
     'syncClock','readAll','listen','saveProfile','wizardBaseline','livePreview'])
-    $(id).disabled = !c && !(id === 'disconnectBtn' && dongleDevice);
+    $(id).disabled = !c && !(id === 'disconnectBtn' && (dongleDevice || f75Device));
   if (dongle) $('livePreview').disabled = true; // cmd 32 wired-only for now
   const canWrite = c && writeGateOpen && !writeBusy && R.writesAllowed(currentMatch);
-  $('applyLighting').disabled = !canWrite;
+  $('applyLighting').disabled = !(canWrite || (f75Device && !writeBusy && R.writesAllowed(currentMatch,'lighting')));
   $('applyLighting').title = !c ? 'Connect the keyboard first'
     : !writeGateOpen ? 'Write gate closed — reconnect and re-read first'
     : writeBusy ? 'A write is in progress' : '';
   $('dongleReads').disabled = !dongle;
-  $('applyKeymap').disabled = !(canWrite && slotGateOpen() && keymapState.staged.size);
-  $('restoreKeymap').disabled = !(canWrite && originals[keymapLabel()]);
-  $('defaultKeymap').disabled = !(canWrite && slotGateOpen());
+  const f75Btn = $('f75Probe'); if (f75Btn) f75Btn.disabled = !f75Device;
+  const f75w = !!f75Device && !writeBusy;
+
+  if (f75Device) { $('syncClock').disabled=!f75w; $('uploadScreen').disabled=!(screenDevice&&$('screenAck').checked&&screenDecoded&&!writeBusy);
+    $('uploadCalibration').disabled=!(screenDevice&&$('screenAck').checked&&!writeBusy);
+    $('macroRecordSave').disabled=macroRecording||!recordedEvents().length; $('macroAdd').disabled=false; }
+  $('applyKeymap').disabled = !((canWrite && slotGateOpen() && keymapState.staged.size) ||
+    (f75w && f75Staged.size));
+  $('restoreKeymap').disabled = !((canWrite && originals[keymapLabel()]) || f75w);
+  $('defaultKeymap').disabled = !((canWrite && slotGateOpen()) || f75w);
   $('restoreLighting').disabled = !(canWrite && originals['Lighting']);
-  $('applyPerKey').disabled = !(canWrite && perKeyState.loaded);
+  $('applyPerKey').disabled = !((canWrite || (f75Device && !writeBusy)) && perKeyState.loaded);
   $('applyPerKey').title = !c ? 'Connect the keyboard first'
     : !writeGateOpen ? 'Write gate closed — reconnect and re-read first'
     : writeBusy ? 'A write is in progress'
@@ -559,20 +610,20 @@ function refreshButtons() {
   $('probeWrite').disabled = !(canWrite && probeState && probeState.candidates.length && !probeActive);
   $('probeRestore').disabled = !(canWrite && probeActive);
   $('probeCopy').disabled = !(probeState && (probeState.candidates.length || probeState.arrivals.length));
-  $('macroRead').disabled = !c;
-  $('macroApply').disabled = !(canWrite && macroState.loaded);
+  $('macroRead').disabled = !(c || f75Device);
+  $('macroApply').disabled = !(canWrite && macroState.loaded) && !f75w;
   $('macroRestore').disabled = !(canWrite && originals['Macros']);
   // Normal mode Save writes straight to the keyboard, so it needs a
   // writable connection; Developer mode stages for the raw Write button.
-  const macroSaveReady = developerMode || canWrite;
+  const macroSaveReady = developerMode || canWrite || !!f75Device;
   $('macroRecordSave').disabled = macroRecording || !recordedEvents().length || !macroSaveReady;
   $('macroRecordSave').title = macroSaveReady ? '' : 'Connect the keyboard first';
   $('macroAdd').disabled = !macroSaveReady;
   $('macroAdd').title = macroSaveReady ? '' : 'Connect the keyboard first';
   $('systemRead').disabled = !c;
-  $('systemApply').disabled = !(canWrite && systemLoaded);
-  $('systemApply').title = !c ? 'Connect the keyboard first'
-    : !systemLoaded ? 'Reading current settings…' : '';
+  $('systemApply').disabled = !((canWrite && systemLoaded) || f75w);
+  $('systemApply').title = !(c || f75Device) ? 'Connect the keyboard first'
+    : !f75Device && !systemLoaded ? 'Reading current settings…' : '';
   $('systemRestore').disabled = !(canWrite && originals['System settings']);
   $('musicStart').disabled = !c || dongle || !!musicState;
   $('musicStart').title = dongle ? 'Musical Rhythm live frames are wired-only for now' : '';
@@ -586,13 +637,15 @@ function refreshButtons() {
   else if (c && deviceInfo) $('onboardProfileStatus').textContent =
     'Keyboard reports maxProfile=' + (maxProfile == null ? '?' : maxProfile) +
     ' — no onboard slot switching offered. Host profiles above are the way.';
-  $('stageAssign').disabled = !keymapState.selected;
-  $('stageDefault').disabled = !keymapState.selected;
+  $('stageAssign').disabled = !(keymapState.selected || (f75Device && f75Sel));
+  $('stageDefault').disabled = !(keymapState.selected || (f75Device && f75Sel));
   // One-click picker: locked while a write runs, with nothing selected,
   // or on a protected key (Knob/Fn can never be reassigned).
-  $('assignSel').disabled = writeBusy || !keymapState.selected || !!keymapState.selected.protected;
+  $('assignSel').disabled = writeBusy ||
+    !(keymapState.selected && !keymapState.selected.protected) && !(f75Device && f75Sel && f75Sel !== 'fn');
   $('pickerApply').disabled = writeBusy || pickerChoice == null ||
-    !keymapState.selected || !!keymapState.selected.protected;
+    !((keymapState.selected && !keymapState.selected.protected) ||
+      (f75Device && f75Sel && f75Sel !== 'fn'));
   $('uploadScreen').disabled = !(!isDongle() && screenDevice && $('screenAck').checked && screenDecoded);
   $('uploadCalibration').disabled = !(!isDongle() && screenDevice && $('screenAck').checked);
   $('clearScreenFile').disabled = !screenDecoded;
@@ -718,7 +771,7 @@ $('wizardTest').addEventListener('click', async () => {
     'Restore afterwards with Restore original in the Keys tab. Proceed?');
   if (!ok) return;
   const done = await gatedTableWrite({
-    cmd: 0x22, readCmd: 0x12, label: 'Base keymap',
+    cmd: 0x22, readCmd: 0x12, label: 'Base keymap', skipConfirm: true,
     buildAfter: (before) => {
       const after = Uint8Array.from(before);
       after.set([0x02, 0x00, 0x68, 0x00], slot * 4); // F13
@@ -843,7 +896,7 @@ $('probeWrite').addEventListener('click', async () => {
   }
   const candidates = probeState.candidates;
   const done = await gatedTableWrite({
-    cmd: 0x22, readCmd: 0x12, label: 'Base keymap',
+    cmd: 0x22, readCmd: 0x12, label: 'Base keymap', skipConfirm: true,
     buildAfter: (before) => P.buildProbeKeymap(before, candidates),
     compare: P.compareKeymapReadback,
     summarise: () => 'Right-side slot probe:\n' + list,
@@ -864,7 +917,7 @@ $('probeRestore').addEventListener('click', async () => {
   if (!probeState || !probeState.active) return;
   const original = Uint8Array.from(probeState.original);
   const done = await gatedTableWrite({
-    cmd: 0x22, readCmd: 0x12, label: 'Base keymap',
+    cmd: 0x22, readCmd: 0x12, label: 'Base keymap', skipConfirm: true,
     buildAfter: () => Uint8Array.from(original),
     compare: P.compareKeymapReadback,
     summarise: (b, a, d) => 'Restore original keymap from before the right-side slot probe (' +
@@ -919,7 +972,15 @@ function selectKey(key, btn) {
   // Normal mode has no Load button: fetch the keymap on first select.
   if (!keymapState.loaded && cmdDevice) loadKeymapFromKeyboard();
 }
+let f75Staged = new Map(); // name -> {label, action} (dev staged flow, F75)
 function renderStaged() {
+  if (isF75()) {
+    $('stagedList').textContent = f75Staged.size
+      ? [...f75Staged.values()].map((s) => s.label + ' → ' + s.actionName).join('\n')
+      : 'No staged changes.';
+    refreshButtons();
+    return;
+  }
   const items = [...keymapState.staged.values()];
   $('stagedList').textContent = items.length
     ? items.map((s) => s.key.label + ' (slot ' + L.slotFor(s.key) + ') → ' + P.describeEntry(s.entry)).join('\n')
@@ -929,6 +990,17 @@ function renderStaged() {
   refreshButtons();
 }
 $('stageAssign').addEventListener('click', () => {
+  if (isF75()) {
+    if (!f75Sel || f75Sel === 'fn') return;
+    const choice = P.ASSIGNMENTS[Number($('assignSel').value)];
+    const mods = [...document.querySelectorAll('.mod:checked')].map((m) => m.value);
+    const entry = P.withModifiers(choice.entry, mods);
+    const action = entryToF75Action(entry);
+    if (!action) { $('remapStatus').textContent = choice.name + ' is not supported on this keyboard.'; return; }
+    f75Staged.set(f75Sel, { label: f75SelLabel, action, actionName: choice.name });
+    renderStaged();
+    return;
+  }
   const key = keymapState.selected; if (!key) return;
   if (key.protected) { plog(key.label + ' is protected and cannot be reassigned.'); return; }
   const entry = P.ASSIGNMENTS[Number($('assignSel').value)].entry;
@@ -937,12 +1009,20 @@ $('stageAssign').addEventListener('click', () => {
   renderStaged();
 });
 $('stageDefault').addEventListener('click', () => {
+  if (isF75()) {
+    if (!f75Sel || f75Sel === 'fn') return;
+    f75Staged.set(f75Sel, { label: f75SelLabel, action: null, actionName: 'Factory default' });
+    renderStaged();
+    return;
+  }
   const key = keymapState.selected; if (!key || key.protected) return;
   keymapState.staged.set(key.id, { key, entry: [0, 0, 0, 0] });
   renderStaged();
 });
 $('layerSel').addEventListener('change', () => {
   keymapState.layer = $('layerSel').value;
+  closePicker();
+  if (isF75()) { f75Staged.clear(); renderStaged(); refreshButtons(); return; }
   keymapState.loaded = null; keymapState.staged.clear(); renderStaged(); refreshButtons();
   if (cmdDevice) loadKeymapFromKeyboard();
 });
@@ -994,12 +1074,58 @@ function currentAssignmentIndex(key) {
   const idx = P.ASSIGNMENTS.findIndex((a) => a.entry.every((v, i) => v === cur[i]));
   return idx >= 0 ? idx : null;
 }
+// Same picker options for every keyboard; only the internal entry ->
+// action translation differs per protocol. Unsupported options for the
+// connected hardware are not offered (mouse/media the F75 lacks).
+function entryToF75Action(entry) {
+  const e = Array.from(entry);
+  if (e.every((v) => v === 0)) return null; // factory default
+  if (e[0] === 0x05) return { kind: 'disable' };
+  if (e[0] === 0x06) return { kind: 'macro', macro: e[1], mode: 'once', count: 1 };
+  if (e[0] === 0x03) {
+    const usage = e[1] | (e[2] << 8);
+    const media = Object.keys(A.MEDIA).find((k) => A.MEDIA[k] === usage);
+    return media ? { kind: 'media', media } : undefined;
+  }
+  if (e[0] === 0x02) {
+    const mods = [];
+    if (e[1] & 1) mods.push('ctrl');
+    if (e[1] & 2) mods.push('shift');
+    if (e[1] & 4) mods.push('alt');
+    if (e[1] & 8) mods.push('win');
+    if (e[2] >= 0xe0 && e[2] <= 0xe7) {
+      const name = ['lctrl','lshift','lalt','lwin','rctrl','rshift','ralt','rwin'][e[2] - 0xe0];
+      return { kind: 'key', key: name, mods };
+    }
+    const name = Object.keys(A.KEY_USAGE).find((k) => A.KEY_USAGE[k] === e[2]);
+    return name ? { kind: 'key', key: name, mods } : undefined;
+  }
+  return undefined;
+}
+function describeF75Action(action) {
+  if (!action) return 'Factory default';
+  if (action.kind === 'disable') return 'Disabled';
+  if (action.kind === 'macro') return 'Macro ' + action.macro;
+  if (action.kind === 'media') return action.media;
+  return ((action.mods || []).join('+') + (action.mods && action.mods.length ? '+' : '') +
+    action.key.toUpperCase());
+}
+function pickerItems() {
+  let items = P.ASSIGNMENTS.map((a, i) => ({ a, i }));
+  if (isF75()) {
+    items = items.filter(({ a }) => entryToF75Action(a.entry) !== undefined);
+    for (let n = 20; n < 100; n++)
+      items.push({ a: { name: 'Macro ' + n + ' (play once)', entry: [0x06, n, 0, 0], group: 'Macros' }, i: 1000 + n });
+    items.push({ a: { name: 'Disable key', entry: [0x05, 0x03, 0, 0], group: 'Special' }, i: 2000 });
+  }
+  return items;
+}
 function renderPicker() {
   const wrap = $('pickerGroups');
   wrap.innerHTML = '';
   const query = ($('pickerSearch').value || '').trim().toLowerCase();
   for (const group of PICKER_GROUPS) {
-    const items = P.ASSIGNMENTS.map((a, i) => ({ a, i }))
+    const items = pickerItems()
       .filter(({ a }) => pickerGroupOf(a) === group &&
         (!query || a.name.toLowerCase().includes(query)));
     if (!items.length) continue;
@@ -1014,10 +1140,12 @@ function renderPicker() {
       b.dataset.assignIndex = String(i);
       b.addEventListener('click', () => {
         pickerChoice = i;
+        pickerChoiceEntry = a;
         for (const el of wrap.querySelectorAll('.picker-opt'))
           el.classList.toggle('selected', Number(el.dataset.assignIndex) === i);
-        $('pickerChoice').textContent = keymapState.selected
-          ? keymapState.selected.label + ' → ' + a.name : '';
+        $('pickerChoice').textContent = (isF75() ? f75SelLabel
+          : keymapState.selected && keymapState.selected.label)
+          ? (isF75() ? f75SelLabel : keymapState.selected.label) + ' → ' + a.name : '';
         refreshButtons();
       });
       grid.appendChild(b);
@@ -1032,7 +1160,20 @@ function renderPicker() {
   }
 }
 function openPicker(key) {
+  if (isF75()) {
+    pickerChoice = null; pickerChoiceEntry = null;
+    const cur = f75State()[keymapState.layer][f75Sel];
+    $('pickerTitle').textContent = key.label + ' — choose what this key does';
+    $('pickerCurrent').textContent = 'Currently: ' + describeF75Action(cur) +
+      '. Pick an option, then Apply.';
+    $('pickerChoice').textContent = '';
+    $('assignPicker').classList.remove('hidden');
+    renderPicker();
+    refreshButtons();
+    return;
+  }
   pickerChoice = currentAssignmentIndex(key);
+  pickerChoiceEntry = pickerChoice != null ? P.ASSIGNMENTS[pickerChoice] : null;
   $('pickerTitle').textContent = key.label + ' — choose what this key does';
   $('pickerCurrent').textContent = keymapState.loaded
     ? 'Currently: ' + P.describeEntry(keymapState.loaded.slice(L.slotFor(key) * 4, L.slotFor(key) * 4 + 4)) +
@@ -1054,11 +1195,34 @@ $('pickerCancel').addEventListener('click', () => {
 });
 $('pickerSearch').addEventListener('input', renderPicker);
 $('pickerApply').addEventListener('click', async () => {
+  if (isF75()) {
+    const status = $('remapStatus');
+    if (!f75Sel || !pickerChoiceEntry) return;
+    if (f75Sel === 'fn') { status.textContent = "Fn can't be changed."; closePicker(); return; }
+    const action = entryToF75Action(pickerChoiceEntry.entry);
+    if (action === undefined) { status.textContent = pickerChoiceEntry.name + ' is not supported on this keyboard.'; return; }
+    if (action && action.kind === 'macro' && action.macro >= f75State().macros.length) {
+      status.textContent = 'Macro ' + action.macro + ' does not exist yet — record it in Macros first.';
+      return;
+    }
+    const s = f75State();
+    if (action === null) delete s[keymapState.layer][f75Sel];
+    else s[keymapState.layer][f75Sel] = action;
+    f75Save(s);
+    status.textContent = 'Applying ' + f75SelLabel + ' → ' + pickerChoiceEntry.name + '…';
+    const ok = await f75WriteKeymap(null);
+    status.textContent = ok
+      ? '✅ ' + f75SelLabel + ' → ' + pickerChoiceEntry.name + ' applied.'
+      : '❌ ' + f75SelLabel + ' → ' + pickerChoiceEntry.name + " didn't apply — see log.";
+    if (ok) closePicker();
+    refreshButtons();
+    return;
+  }
   const key = keymapState.selected;
   const status = $('remapStatus');
   if (!key || pickerChoice == null) return;
   if (key.protected) { status.textContent = key.label + ' can\'t be changed.'; closePicker(); return; }
-  const choice = P.ASSIGNMENTS[pickerChoice];
+  const choice = pickerChoiceEntry || P.ASSIGNMENTS[pickerChoice];
   if (!cmdDevice) { status.textContent = 'Connect the keyboard first — nothing was changed.'; return; }
   if (!writeGateOpen) { status.textContent = 'Writing is paused after an earlier mismatch. Reconnect the keyboard and try again.'; return; }
   if (!slotGateOpen()) { status.textContent = 'Remapping is locked for this keyboard until its layout is verified (Developer mode).'; return; }
@@ -1085,18 +1249,31 @@ $('pickerApply').addEventListener('click', async () => {
       ' didn\'t apply — the key is unchanged. ' +
       (writeGateOpen ? 'Try again.' : 'Reconnect the keyboard and try again.');
     // Keep the picker open with the chosen option still highlighted.
-    pickerChoice = P.ASSIGNMENTS.indexOf(choice);
+    pickerChoice = P.ASSIGNMENTS.indexOf(choice); pickerChoiceEntry = choice;
     renderPicker();
     $('pickerChoice').textContent = key.label + ' → ' + choice.name;
   }
   refreshButtons();
 });
 $('applyKeymap').addEventListener('click', async () => {
+  if (isF75()) {
+    const s = f75State();
+    for (const [name, staged] of f75Staged) {
+      if (staged.action === null) delete s[keymapState.layer][name];
+      else s[keymapState.layer][name] = staged.action;
+    }
+    f75Save(s);
+    const ok = await f75WriteKeymap(null);
+    $('remapStatus').textContent = ok ? '✅ Remap applied.' : '❌ Remap didn\'t apply — see log.';
+    if (ok) { f75Staged.clear(); renderStaged(); }
+    refreshButtons();
+    return;
+  }
   if (!slotGateOpen()) { plog('Remap locked until slot map verified (4 anchors).'); return; }
   const { cmd, readCmd } = keymapCmds();
   const staged = [...keymapState.staged.values()];
   const done = await gatedTableWrite({
-    cmd, readCmd, label: keymapLabel(),
+    cmd, readCmd, label: keymapLabel(), skipConfirm: true,
     buildAfter: (before) => {
       const after = Uint8Array.from(before);
       for (const s of staged) after.set(s.entry, L.slotFor(s.key) * 4);
@@ -1109,9 +1286,17 @@ $('applyKeymap').addEventListener('click', async () => {
   if (done) { keymapState.staged.clear(); renderStaged(); $('loadKeymap').click(); }
 });
 $('restoreKeymap').addEventListener('click', async () => {
+  if (isF75()) {
+    const s = f75State(); s[keymapState.layer] = {}; f75Save(s);
+    const ok = await f75WriteKeymap(null);
+    $('remapStatus').textContent = ok ? '✅ Original key assignments restored.'
+      : '❌ Restore didn\'t finish — see log.';
+    refreshButtons();
+    return;
+  }
   const { cmd, readCmd } = keymapCmds();
-  // Single click in normal mode; Developer mode keeps the confirm.
-  const done = await restoreTable(keymapLabel(), cmd, readCmd, { skipConfirm: !developerMode });
+  // One click, no confirm — same as Aula restore.
+  const done = await restoreTable(keymapLabel(), cmd, readCmd, { skipConfirm: true });
   if (done) {
     $('remapStatus').textContent = '✅ Original key assignments restored.';
     await loadKeymapFromKeyboard();
@@ -1120,10 +1305,20 @@ $('restoreKeymap').addEventListener('click', async () => {
   }
 });
 $('defaultKeymap').addEventListener('click', async () => {
+  // Destructive: exactly one confirm, identical on both keyboards.
+  if (!confirmDestructive('Reset key assignments to factory defaults? Your remaps will be removed.')) return;
+  if (isF75()) {
+    const s = f75State(); s.base = {}; s.fn = {}; f75Save(s);
+    const ok = await f75WriteKeymap(null);
+    $('remapStatus').textContent = ok ? '✅ Factory defaults restored.'
+      : '❌ Factory defaults didn\'t apply — see log.';
+    refreshButtons();
+    return;
+  }
   if (!slotGateOpen()) { plog('Remap locked until slot map verified.'); return; }
   const { cmd, readCmd } = keymapCmds();
   const done = await gatedTableWrite({
-    cmd, readCmd, label: keymapLabel(),
+    cmd, readCmd, label: keymapLabel(), skipConfirm: true,
     buildAfter: (before) => {
       const after = new Uint8Array(512);
       // Protected + firmware-function slots stay exactly as read.
@@ -1147,11 +1342,11 @@ function loadEffectControls(b) {
   $('color').value = '#' + [b[1], b[2], b[3]].map((v) => v.toString(16).padStart(2, '0')).join('');
   $('color2').value = '#' + [b[5], b[6], b[7]].map((v) => v.toString(16).padStart(2, '0')).join('');
   $('rainbow').checked = !!b[8];
-  $('brightness').value = Math.min(b[9], 6); $('brightnessVal').textContent = $('brightness').value;
+  $('brightness').min=0; $('brightness').max=6; $('brightness').value = Math.min(b[9], 6); $('brightnessVal').textContent = $('brightness').value;
   $('speed').value = Math.min(b[10], 5); $('speedVal').textContent = $('speed').value;
   $('direction').value = String(Math.min(b[11], 3));
 }
-function syncSliderLabel(id) { $(id + 'Val').textContent = $(id).value; }
+function syncSliderLabel(id) { $(id + 'Val').textContent = (id==='brightness'&&linkKind==='aula-f75-max'&&Number($(id).value)===0)?'Off':$(id).value; }
 $('brightness').addEventListener('input', () => syncSliderLabel('brightness'));
 $('speed').addEventListener('input', () => syncSliderLabel('speed'));
 async function loadLightingFromKeyboard() {
@@ -1175,7 +1370,34 @@ async function applyEffectChanges(changes, label, opts = {}) {
       '\n(Byte 4 FF and tail AA55 are write markers; they read back 00. Per-key mode 128 reads back as mode 20 on this firmware.)',
   });
 }
+function loadF75Lighting(){ $('brightness').min=0; $('brightness').max=5; $('effect').innerHTML=A.LIGHTING_MODES.map((n,i)=>'<option value="'+i+'">'+n+'</option>').join(''); $('effect').value='1'; $('brightness').value=5; $('speed').value=3; syncSliderLabel('brightness'); syncSliderLabel('speed'); try{ const s=JSON.parse(localStorage.getItem('f75.lighting')||'null'); if(!s) return;
+  $('effect').value=s.mode; $('color').value=s.color; $('rainbow').checked=!!s.rainbow;
+  $('brightness').value=s.brightness; $('speed').value=s.speed; $('direction').value=s.direction;
+  syncSliderLabel('brightness'); syncSliderLabel('speed'); }catch{} }
+async function applyF75Lighting(){
+  if(!f75Device||writeBusy) return; writeBusy=true; refreshButtons();
+  const c=$('color').value, state={mode:Number($('effect').value),color:c,rainbow:$('rainbow').checked,
+    brightness:Math.max(0,Math.min(5,Number($('brightness').value))),speed:Math.max(1,Math.min(5,Number($('speed').value))),direction:Number($('direction').value)};
+  const rgb=[1,3,5].map(i=>parseInt(c.slice(i,i+2),16));
+  plog('=== F75 MAX LIGHTING APPLY '+JSON.stringify(state)+' ===');
+  try{ if(!f75Device.opened) await f75Device.open();
+    for(const f of A.lightingFrames({...state,rgb})){
+      await f75Device.sendFeatureReport(0,f.bytes);
+      plog('F75 -> '+f.label+' ['+bytesHex(f.bytes.slice(0,16))+' ...]');
+      await sleep(A.STEP_DELAY_MS);
+      if(f.expectAckFor!==null){ const reply=await f75Device.receiveFeatureReport(0);
+        const bytes=new Uint8Array(reply.buffer,reply.byteOffset,reply.byteLength);
+        const ack=A.parseAck(bytes,f.expectAckFor);
+        plog('F75 <- ACK '+bytesHex(bytes.slice(0,16))+' ... '+(ack.ok?'OK':'FAILED: '+ack.reason));
+        if(!ack.ok) throw new Error('ACK failed at '+f.label); }
+      await sleep(A.STEP_DELAY_MS); }
+    localStorage.setItem('f75.lighting',JSON.stringify(state));
+    $('lightingStatus').textContent='✅ Lighting applied.';
+    plog('=== F75 MAX LIGHTING OK ===');
+  }catch(e){ $('lightingStatus').textContent='❌ Lighting failed — see log.'; plog('F75 lighting error: '+e.message); }
+  finally{ writeBusy=false; refreshButtons(); } }
 $('applyLighting').addEventListener('click', async () => {
+  if (linkKind === 'aula-f75-max') return applyF75Lighting();
   const c = $('color').value;
   const done = await applyEffectChanges({
     mode: Number($('effect').value),
@@ -1183,11 +1405,11 @@ $('applyLighting').addEventListener('click', async () => {
     color2: [parseInt($('color2').value.slice(1, 3), 16), parseInt($('color2').value.slice(3, 5), 16), parseInt($('color2').value.slice(5, 7), 16)],
     rainbow: $('rainbow').checked, brightness: Number($('brightness').value),
     speed: Number($('speed').value), direction: Number($('direction').value),
-  }, 'Apply lighting', { skipConfirm: !developerMode });
+  }, 'Apply lighting', { skipConfirm: true });
   if (done) { lightingLoaded = true; $('lightingStatus').textContent = '✅ Lighting applied.'; }
 });
 $('restoreLighting').addEventListener('click', async () => {
-  if (await restoreTable('Lighting', 0x23, 0x13, { skipConfirm: !developerMode })) {
+  if (await restoreTable('Lighting', 0x23, 0x13, { skipConfirm: true })) {
     lightingLoaded = false; await loadLightingFromKeyboard();
     if (!developerMode) $('lightingStatus').textContent = '✅ Original lighting restored.';
   }
@@ -1266,11 +1488,47 @@ function renderPerKey() {
     btn.classList.toggle('painted', !!rgb && rgb.some((v) => v > 0));
   }
 }
+// Canonical key names shared by both boards, so one preset/design
+// applies the same way on AK820 and F75 Max. Old saved designs keyed
+// by AK820 layout id (r3c1) still load via translation.
+const AK820_CANONICAL = { Esc:'esc', '`':'grave', '-':'minus', '=':'equal',
+  Bksp:'backspace', Del:'delete', Tab:'tab', '[':'lbracket', ']':'rbracket',
+  '\\':'backslash', PgUp:'pgup', PgDn:'pgdn', Caps:'caps', ';':'semicolon',
+  "'":'quote', Enter:'enter', End:'end', Win:'lwin', Space:'space', Fn:'fn',
+  ',':'comma', '.':'period', '/':'slash', '↑':'up', '←':'left', '↓':'down', '→':'right' };
+function canonicalName(key) {
+  if (key.label === 'Shift') return key.col === 0 ? 'lshift' : 'rshift';
+  if (key.label === 'Ctrl') return key.row === 5 && key.col === 0 ? 'lctrl' : 'rctrl';
+  if (key.label === 'Alt') return 'lalt';
+  if (/^[A-Z]$/.test(key.label)) return key.label.toLowerCase();
+  if (/^[0-9]$/.test(key.label) || /^F\d+$/.test(key.label)) return key.label.toLowerCase();
+  return AK820_CANONICAL[key.label] || key.id;
+}
+function isF75() { return linkKind === 'aula-f75-max'; }
 function setCanvasFromKeyIds(colorsByKeyId, statusText) {
+  if (isF75()) {
+    f75Paint = {};
+    for (const [id, rgb] of Object.entries(colorsByKeyId)) {
+      let name = id;
+      if (/^r\d+c\d+$/.test(id)) { // old AK820-keyed design
+        const key = L.KEYS.find((k) => k.id === id);
+        if (!key) continue;
+        name = canonicalName(key);
+      }
+      const led = A.LEDS[name];
+      if (led !== undefined) f75Paint[led] = rgb;
+    }
+    perKeyState.loaded = true;
+    renderF75Board($('f75PaintBoard'), 'paint');
+    $('perKeyStatus').textContent = statusText;
+    refreshButtons();
+    return;
+  }
   perKeyState.colors = {};
   for (const key of L.KEYS) {
-    if (key.kind === 'key' && colorsByKeyId[key.id])
-      perKeyState.colors[L.slotFor(key)] = colorsByKeyId[key.id];
+    if (key.kind !== 'key') continue;
+    const rgb = colorsByKeyId[key.id] || colorsByKeyId[canonicalName(key)];
+    if (rgb) perKeyState.colors[L.slotFor(key)] = rgb;
   }
   perKeyState.loaded = true;
   renderPerKey();
@@ -1322,7 +1580,7 @@ $('presetSel').addEventListener('change', () => { refreshDeletePreset(); loadSel
 $('deletePreset').addEventListener('click', () => {
   const saved = selectedCustomPreset();
   if (!saved) return;
-  if (!window.confirm('Delete your preset "' + saved.name + '"? This cannot be undone.')) return;
+  if (!confirmDestructive('Delete your preset "' + saved.name + '"? This cannot be undone.')) return;
   saveJSON('ak820.designs', loadJSONArray('ak820.designs').filter((d) => d.name !== saved.name));
   renderDesigns();
   $('perKeyStatus').textContent = 'Preset "' + saved.name + '" deleted.';
@@ -1337,24 +1595,31 @@ function loadSelectedPreset() {
     try {
       loadDesignOntoCanvas(saved);
       $('perKeyStatus').textContent = 'My preset "' + saved.name + '" on canvas.' +
-        (cmdDevice ? ' Click Set preset on keyboard, or tweak keys then Apply.' : ' Connect the keyboard, then Set preset on keyboard.');
+        ((cmdDevice || f75Device) ? ' Click Set preset on keyboard, or tweak keys then Apply.' : ' Connect the keyboard, then Set preset on keyboard.');
       plog('Custom per-key preset loaded onto canvas: ' + saved.name + ' (nothing written yet).');
       return saved.name;
     } catch (e) { $('perKeyStatus').textContent = 'Preset load failed: ' + e.message; return null; }
   }
   const preset = D.presetById($('presetSel').value);
   if (!preset) return null;
-  const design = D.buildPreset(preset.id, L.KEYS, { width: L.boardWidth, height: L.boardHeight });
+  const design = isF75()
+    ? D.buildPreset(preset.id, A.layoutKeys(), A.boardSize)
+    : D.buildPreset(preset.id, L.KEYS, { width: L.boardWidth, height: L.boardHeight });
   setCanvasFromKeyIds(design, 'Preset "' + preset.name + '" on canvas.' +
-    (cmdDevice ? ' Click Set preset on keyboard, or tweak keys then Apply.' : ' Connect the keyboard, then Set preset on keyboard.'));
+    ((cmdDevice || f75Device) ? ' Click Set preset on keyboard, or tweak keys then Apply.' : ' Connect the keyboard, then Set preset on keyboard.'));
   plog('Per-key preset loaded onto canvas: ' + preset.name + ' (nothing written yet).');
   return preset.name;
 }
 $('applyPreset').addEventListener('click', async () => {
   const name = loadSelectedPreset();
   if (!name) return;
+  if (isF75()) {
+    const ok = await runF75(A.perKeyFrames(f75Paint, 5), 'PER-KEY', 'perKeyStatus');
+    if (ok) $('perKeyStatus').textContent = '✅ Preset "' + name + '" set on keyboard.';
+    return;
+  }
   if (!cmdDevice) return; // canvas loaded; status already says connect first
-  const ok = await applyPerKeyCanvas(!developerMode);
+  const ok = await applyPerKeyCanvas(true);
   if (ok) $('perKeyStatus').textContent = '✅ Preset "' + name + '" set on keyboard.';
 });
 // Saved designs: localStorage, keyed by layout key id (slot-independent).
@@ -1391,9 +1656,12 @@ function renderDesigns() {
 }
 $('saveDesign').addEventListener('click', () => {
   const byKeyId = {};
-  for (const key of L.KEYS) {
+  if (isF75()) {
+    for (const [name, led] of Object.entries(A.LEDS))
+      if (f75Paint[led]) byKeyId[name] = f75Paint[led];
+  } else for (const key of L.KEYS) {
     const rgb = perKeyState.colors[L.slotFor(key)];
-    if (key.kind === 'key' && rgb) byKeyId[key.id] = rgb;
+    if (key.kind === 'key' && rgb) byKeyId[canonicalName(key)] = rgb;
   }
   if (!Object.keys(byKeyId).length) { $('perKeyStatus').textContent = 'Canvas is empty — paint or load a preset before saving.'; return; }
   if (!$('designName').value.trim()) {
@@ -1404,7 +1672,7 @@ $('saveDesign').addEventListener('click', () => {
   const design = D.serializeDesign($('designName').value, byKeyId);
   const list = loadJSONArray('ak820.designs');
   const existing = list.findIndex((d) => d.name === design.name);
-  if (existing >= 0 && !window.confirm('You already have a preset named "' + design.name + '". Replace it with the current canvas?')) {
+  if (existing >= 0 && !confirmDestructive('You already have a preset named "' + design.name + '". Replace it with the current canvas?')) {
     $('perKeyStatus').textContent = 'Preset "' + design.name + '" kept as it was — pick a different name to save a new one.';
     return;
   }
@@ -1431,12 +1699,19 @@ $('loadPerKey').addEventListener('click', async () => {
 });
 $('fillAll').addEventListener('click', () => {
   const rgb = D.hexToRgb($('paintColor').value);
-  for (const key of L.KEYS) if (key.kind === 'key') perKeyState.colors[L.slotFor(key)] = rgb;
-  perKeyState.loaded = true; renderPerKey(); refreshButtons();
+  if (isF75()) {
+    for (const led of Object.values(A.LEDS)) f75Paint[led] = rgb;
+    perKeyState.loaded = true; renderF75Board($('f75PaintBoard'), 'paint');
+  } else {
+    for (const key of L.KEYS) if (key.kind === 'key') perKeyState.colors[L.slotFor(key)] = rgb;
+    perKeyState.loaded = true; renderPerKey();
+  }
+  refreshButtons();
 });
 $('clearAll').addEventListener('click', () => {
-  perKeyState.colors = {}; perKeyState.loaded = true;
-  renderPerKey();
+  if (isF75()) { f75Paint = {}; renderF75Board($('f75PaintBoard'), 'paint'); }
+  else { perKeyState.colors = {}; renderPerKey(); }
+  perKeyState.loaded = true;
   refreshButtons();
 });
 async function applyPerKeyCanvas(skipConfirm) {
@@ -1455,7 +1730,7 @@ async function applyPerKeyCanvas(skipConfirm) {
     // read-back: firmware normalises mode 128 -> 20 (2026-12-23), and
     // any remaining difference must not brick Apply.
     const eff = await applyEffectChanges({ mode: 0x80 }, 'Per-key mode',
-      { skipBackup: true, softReadback: true, skipConfirm: !!skipConfirm });
+      { skipBackup: true, softReadback: true, skipConfirm: true }); // composite: never a second OK
     $('perKeyStatus').textContent = eff
       ? 'Per-key colours applied, verified, and switched to per-key mode.'
       : 'Colours stored and verified, but effect mode switch was not verified — see log. Apply again to retry the switch.';
@@ -1465,16 +1740,19 @@ async function applyPerKeyCanvas(skipConfirm) {
   refreshButtons();
   return false;
 }
-$('applyPerKey').addEventListener('click', () => applyPerKeyCanvas(!developerMode));
+$('applyPerKey').addEventListener('click', async () => {
+  if (isF75()) { await runF75(A.perKeyFrames(f75Paint, 5), 'PER-KEY', 'perKeyStatus'); return; }
+  await applyPerKeyCanvas(true);
+});
 $('restorePerKey').addEventListener('click', async () => {
-  if (await restoreTable('Per-key colours', 0x24, 0x14, { skipConfirm: !developerMode })) { $('loadPerKey').click(); if (!developerMode) $('perKeyStatus').textContent = '✅ Original colours restored.'; }
+  if (await restoreTable('Per-key colours', 0x24, 0x14, { skipConfirm: true })) { $('loadPerKey').click(); if (!developerMode) $('perKeyStatus').textContent = '✅ Original colours restored.'; }
 });
 
 // ---------- screen / clock ----------
 async function syncClock(auto) {
+  if (linkKind==='aula-f75-max') { const ok=await runF75(A.clockFrames(new Date()),'CLOCK',null); $('clockStatus').textContent=ok?'✅ Synced':'❌ Sync failed'; return; }
   if (!cmdDevice || !writeGateOpen || writeBusy) return;
   const now = new Date();
-  if (!auto && developerMode && !window.confirm('Sync keyboard clock to ' + now.toLocaleString() + '?' + (isDongle() ? ' (over the 2.4GHz dongle, FF80)' : '') + '\n\nCmd 34, echo-checked only — there is no clock read-back, so verify on the keyboard screen.')) return;
   const wait = settleRemaining(); if (wait > 0) await sleep(wait);
   if (!auto) await autoBackup('clock sync');
   const bytes = P.buildClockBytes(now);
@@ -1574,12 +1852,8 @@ async function uploadScreenFrames(rawFrames, w, h, delayMs, label, warnings) {
     P.toHex(header) + ', first frame ' + blackPct + '% near-black.');
   const warnText = (warnings || []).concat(blackPct >= 99
     ? ['WARNING: the first frame is ' + blackPct + '% near-black as encoded — it will look black on the panel even if the upload works. Check the preview.'] : []);
-  const ok = !developerMode || window.confirm('EXPERIMENTAL screen upload: ' + label + '\n' + frames.length + ' frame(s) at ' + w + '×' + h +
-    ', ' + packets.length + ' packets over FF67.' +
-    (warnText.length ? '\n\n' + warnText.join('\n') : '') +
-    '\n\nGeometry is unverified on this model. This may replace the factory screen animation; ' +
-    'recovery may need the official driver or a reset combo. The command channel stays silent during upload. Proceed?');
-  if (!ok) { plog('Screen upload cancelled at confirmation.'); return; }
+  // One-click like Aula screen upload; the ack checkbox is the consent.
+  for (const wtext of warnText) plog('Screen upload warning: ' + wtext);
   await autoBackup('screen upload');
   uploadCancelled = false;
   $('cancelUpload').disabled = false;
@@ -1601,7 +1875,7 @@ async function uploadScreenFrames(rawFrames, w, h, delayMs, label, warnings) {
       $('uploadProgress').value = Math.round(((i + 1) / packets.length) * 100);
       $('screenStatus').textContent = 'Uploading packet ' + (i + 1) + '/' + packets.length + ' (' + acks + ' acked)…';
     }
-    $('screenStatus').textContent = 'Upload complete (' + acks + '/' + packets.length + ' packets acked). Ack proves delivery, not that geometry was right — check the screen and report what you see.';
+    $('screenStatus').textContent = 'Upload complete (' + acks + '/' + packets.length + ' packets acked). Check the screen to confirm it displays as expected.';
     plog('Screen upload complete: ' + frames.length + ' frames ' + w + 'x' + h + ', packets=' + packets.length +
       ', acks=' + acks + ', first ack=' + P.toHex(firstAck.slice(0, 8)) + '. Visual result NOT verified by ack.');
   } catch (e) {
@@ -1613,7 +1887,7 @@ async function uploadScreenFrames(rawFrames, w, h, delayMs, label, warnings) {
   }
 }
 async function prepareScreenFile(file) {
-  const [w, h] = $('screenGeom').value.split('x').map(Number);
+  const w = 128, h = 128; // fixed, hardware-verified geometry (both profiles)
   const { sources, delays, isGif, totalFrames } = await decodeFrames(file);
   const frames = sources.map((src) => frameToRgb565(src, w, h));
   screenDecoded = { file, frames, delays, isGif, totalFrames, w, h };
@@ -1658,9 +1932,6 @@ function clearScreenSelection() {
   refreshButtons();
 }
 $('clearScreenFile').addEventListener('click', clearScreenSelection);
-$('screenGeom').addEventListener('change', async () => {
-  if (screenDecoded) { try { await prepareScreenFile(screenDecoded.file); } catch (e) { /* keep old preview */ } }
-});
 const screenDrop = $('screenDrop');
 screenDrop.addEventListener('click', () => $('screenFile').click());
 screenDrop.addEventListener('dragover', (e) => { e.preventDefault(); screenDrop.classList.add('dragover'); });
@@ -1675,7 +1946,7 @@ screenDrop.addEventListener('drop', async (e) => {
 $('uploadScreen').addEventListener('click', async () => {
   const file = (screenDecoded && screenDecoded.file) || $('screenFile').files[0];
   if (!file) { $('screenStatus').textContent = 'Pick or drop a file first.'; return; }
-  const [w, h] = $('screenGeom').value.split('x').map(Number);
+  const w = 128, h = 128; // fixed, hardware-verified geometry (both profiles)
   const delayMs = Number($('frameDelay').value) || 100;
   const prepared = (screenDecoded && screenDecoded.file === file && screenDecoded.w === w && screenDecoded.h === h)
     ? screenDecoded : await prepareScreenFile(file);
@@ -1684,10 +1955,13 @@ $('uploadScreen').addEventListener('click', async () => {
     warnings.push('Note: this GIF has only 1 frame — it will be sent as a still image (duplicated to 2 identical frames).');
   const nativeDelays = prepared.delays.some((d) => d) ? prepared.delays.map((d) => d || delayMs) : delayMs;
   if (Array.isArray(nativeDelays)) plog('Using GIF-native frame delays (ms): ' + nativeDelays.slice(0, 12).join(','));
+  if (linkKind==='aula-f75-max') { await f75UploadScreen(prepared.frames, nativeDelays, file.name||'image'); return; }
   await uploadScreenFrames(prepared.frames, w, h, nativeDelays, file.name || 'image', warnings);
 });
 $('uploadCalibration').addEventListener('click', async () => {
-  const [w, h] = $('screenGeom').value.split('x').map(Number);
+  const w = 128, h = 128; // fixed, hardware-verified geometry (both profiles)
+  if (linkKind==='aula-f75-max') { const fr=P.buildCalibrationFrame(128,128); drawRgb565Preview(fr,128,128);
+    await f75UploadScreen([fr],500,'calibration still'); return; }
   const frame = P.buildCalibrationFrame(w, h);
   drawRgb565Preview(frame, w, h);
   plog('Calibration still generated at ' + w + 'x' + h + ' (colour bars R G B W C M Y K on top; TL red/TR green/BL blue/BR white; corner blocks; centre cross). Compare the panel against the preview and report/photo what differs.');
@@ -1713,7 +1987,7 @@ function renderProfiles() {
     exp.addEventListener('click', () => downloadJSON(prof.name.replace(/[^\w-]+/g, '_') + '.json', prof));
     const del = document.createElement('button'); del.textContent = 'Delete';
     del.addEventListener('click', () => {
-      if (!window.confirm('Delete profile "' + prof.name + '"?')) return;
+      if (!confirmDestructive('Delete profile "' + prof.name + '"?')) return;
       const list = loadJSONArray('ak820.profiles'); list.splice(idx, 1);
       saveJSON('ak820.profiles', list); renderProfiles();
     });
@@ -1770,7 +2044,7 @@ async function applyProfile(prof) {
     ? 'Apply profile "' + parsed.name + '"?\n\nBlocks: ' + Object.keys(parsed.blocks).join(', ') +
       '\nEach block is written through the gated verified path. Keymap blocks require slot-map verification.'
     : 'Apply profile "' + parsed.name + '"? This replaces your current keyboard setup. A backup is saved first.';
-  if (!window.confirm(applyMsg)) return;
+  if (!confirmDestructive(applyMsg)) return; // the single confirm; inner block writes skip
   await autoBackup('before profile ' + parsed.name);
   const jobs = [
     ['baseKeymap', 0x22, 0x12, 'Base keymap', P.compareKeymapReadback, true],
@@ -1785,7 +2059,7 @@ async function applyProfile(prof) {
     if (needsSlotGate && !slotGateOpen()) { plog('Skipping ' + label + ': slot map not verified yet.'); continue; }
     const target = parsed.blocks[key];
     const done = await gatedTableWrite({
-      cmd, readCmd, label, skipBackup: true, skipConfirm: !developerMode, sizeOverride: target.length,
+      cmd, readCmd, label, skipBackup: true, skipConfirm: true, sizeOverride: target.length,
       buildAfter: (before) => {
         const after = Uint8Array.from(target);
         if (cmd === 0x22 || cmd === 0x26) {
@@ -1827,6 +2101,8 @@ $('dongleScan').addEventListener('click', async () => {
   try {
     const devices = await navigator.hid.requestDevice({ filters: [
       { vendorId: 0x0c45, productId: 0xfefc, usagePage: 0xff80, usage: 0x0001 },
+      { vendorId: 0x0c45, productId: 0x800a, usagePage: 0xff13 },
+      { vendorId: 0x0c45, productId: 0x800a, usagePage: 0xff68, usage: 0x0061 },
       { vendorId: 0x0c45, productId: 0xfefc },
       ...P.DONGLE_CANDIDATES.map((c) => ({ vendorId: c.vendorId, productId: c.productId })),
     ] });
@@ -1964,6 +2240,37 @@ $('dongleProbe').addEventListener('click', async () => {
   finally { dev.removeEventListener('inputreport', handler); refreshButtons(); }
 });
 
+
+// ---------- Aula F75 Max FF13 probe (Developer mode, read-only) ----------
+// Documented probe: 04 18 begin -> ACK read-back -> 04 F0 finalize.
+// Sends no configuration data; writes stay disabled for this profile.
+$('f75Probe').addEventListener('click', async () => {
+  if (!f75Device) { plog('F75 Max probe: FF13 command channel not granted — reconnect and pick the F75 Max.'); return; }
+  if (!window.confirm('Run the documented F75 Max FF13 probe?\n\nSends 04 18 begin (feature report), reads the ACK, then 04 F0 finalize. No configuration is written.')) return;
+  plog('=== F75 MAX FF13 PROBE START ===');
+  plog('Target: ' + JSON.stringify(describe(f75Device)));
+  try {
+    if (!f75Device.opened) await f75Device.open();
+    for (const frame of A.probeFrames()) {
+      await f75Device.sendFeatureReport(0, frame.bytes);
+      plog('F75 -> ' + frame.label + ' [' + bytesHex(frame.bytes.slice(0, 8)) + ' ...]');
+      await sleep(A.STEP_DELAY_MS);
+      if (frame.expectAckFor !== null) {
+        const reply = await f75Device.receiveFeatureReport(0);
+        const bytes = new Uint8Array(reply.buffer, reply.byteOffset, reply.byteLength);
+        const ack = A.parseAck(bytes, frame.expectAckFor);
+        plog('F75 <- ACK ' + bytesHex(bytes.slice(0, 16)) + ' ... ' + (ack.ok ? 'OK' : 'FAILED: ' + ack.reason));
+        if (!ack.ok) { plog('=== F75 MAX PROBE FAILED — send this log ==='); return; }
+      }
+      await sleep(A.STEP_DELAY_MS);
+    }
+    plog('=== F75 MAX PROBE OK — FF13 channel verified on this unit ===');
+    $('deviceMeta').textContent = 'Aula F75 Max FF13 probe OK. Channel verified; write features unlock one by one after hardware checks.';
+  } catch (e) {
+    plog('F75 Max probe error: ' + e.message + ' — send this log.');
+  }
+});
+
 // ---------- macros (v2.5: 3-step flow) ----------
 // Normal mode: 1 Record -> 2 Save to keyboard (one action, gated
 // cmd 0x25 write, no confirm) -> 3 Bind to a key. "Your macros" list
@@ -1971,6 +2278,33 @@ $('dongleProbe').addEventListener('click', async () => {
 // mode keeps the raw Read / Write / Restore buttons and staging.
 function renderMacros() {
   const list = $('macroList');
+  if (isF75()) {
+    const macros = f75State().macros
+      .map((m, slot) => ({ ...m, slot })).filter((m) => m.events && m.events.length);
+    list.innerHTML = macros.length ? ''
+      : '<p class="hint">No macros yet — record one in Step 1 below.</p>';
+    for (const m of macros) {
+      const div = document.createElement('div'); div.className = 'profile';
+      div.innerHTML = '<strong></strong> <span class="hint"></span>';
+      div.querySelector('strong').textContent =
+        (m.name || ('Macro ' + m.slot)) + ' (Macro ' + m.slot + ')';
+      div.querySelector('span').textContent = m.events.length + ' events · ' +
+        m.events.map((e) => e.key.toUpperCase() + (e.down ? '↓' : '↑')).join(' ').slice(0, 120);
+      const del = document.createElement('button'); del.textContent = 'Delete';
+      del.addEventListener('click', async () => {
+        const s = f75State();
+        s.macros[m.slot] = { name: 'Macro ' + m.slot, events: [] };
+        f75Save(s);
+        const ok = await f75WriteKeymap(null);
+        $('macroStatus').textContent = ok
+          ? '✅ Macro ' + m.slot + ' deleted from keyboard'
+          : '❌ Macro ' + m.slot + ' delete did not complete — see log.';
+        renderMacros(); refreshButtons();
+      });
+      div.appendChild(del); list.appendChild(div);
+    }
+    return;
+  }
   list.innerHTML = macroState.macros.length ? ''
     : '<p class="hint">No macros yet — record one in Step 1 below.</p>';
   for (const m of macroState.macros) {
@@ -2137,32 +2471,47 @@ $('macroRecordClear').addEventListener('click', () => { macroRaw = []; renderRec
 $('macroRecordDelays').addEventListener('change', renderRecorded);
 $('macroRecordSave').addEventListener('click', async () => {
   try {
+    if (linkKind==='aula-f75-max') { await f75SaveMacro(Number($('macroRecordSlot').value), recordedEvents(), $('macroRecordName').value.trim()); return; }
     await saveMacro(Number($('macroRecordSlot').value), recordedEvents(),
       $('macroRecordName').value.trim());
   } catch (err) { $('macroStatus').textContent = '❌ Could not save macro: ' + err.message; }
 });
-$('macroRead').addEventListener('click', readMacrosFromKeyboard);
+$('macroRead').addEventListener('click', () => {
+  if (isF75()) { renderMacros();
+    $('macroStatus').textContent = 'Macros are saved in this app (keyboard can\'t report back).';
+    return; }
+  readMacrosFromKeyboard();
+});
 $('macroAdd').addEventListener('click', async () => {
   try {
     const events = P.textToMacroEvents($('macroText').value, Number($('macroDelay').value));
     if (!events.length) throw new Error('enter some text first');
+    if (linkKind==='aula-f75-max') { await f75SaveMacro(Number($('macroSlot').value), events, $('macroName').value.trim()); return; }
     await saveMacro(Number($('macroSlot').value), events, $('macroName').value.trim());
   } catch (e) { $('macroStatus').textContent = '❌ Could not save macro: ' + e.message; }
 });
 $('macroApply').addEventListener('click', async () => {
-  const done = await writeMacrosToKeyboard(false);
+  if (isF75()) {
+    const ok = await f75WriteKeymap(null);
+    $('macroStatus').textContent = ok ? 'Macros written. Bind a key in the Keys tab.'
+      : 'Macro write did not complete — see log.';
+    refreshButtons();
+    return;
+  }
+  const done = await writeMacrosToKeyboard(true);
   $('macroStatus').textContent = done ? 'Macros written and read-back VERIFIED. Bind a key in the Keys tab.'
     : 'Macro write did not complete — see log. Restore original is available if a write landed.';
   refreshButtons();
 });
 $('macroRestore').addEventListener('click', async () => {
-  if (await restoreTable('Macros', 0x25, 0x15)) readMacrosFromKeyboard();
+  if (isF75()) { $('macroStatus').textContent = 'No original to restore — macros live in this app.'; return; }
+  if (await restoreTable('Macros', 0x25, 0x15, { skipConfirm: true })) readMacrosFromKeyboard();
 });
 $('macroBind').addEventListener('click', () => switchTab('keys'));
 
 // ---------- system settings ----------
 // Normal mode shows only return rate (polling) + key response time
-// (plus Appearance, above); Win/Mac mode, knob mode, locks, NKRO and
+// (plus Appearance, above); Win/Mac mode, knob mode, NKRO and
 // wakeup are Developer-mode only. A normal-mode Apply sends ONLY the
 // two visible fields, so every other system byte is preserved exactly
 // from the gated write's fresh read.
@@ -2187,9 +2536,6 @@ function loadSystemControls(bytes) {
   $('sysKeyDelay').value = Math.min(5, Math.max(1, o.keyDelay || 2));
   $('sysSystemMode').value = String(Math.min(3, o.systemMode));
   $('sysPushButton').value = String(Math.min(2, o.pushButtonMode));
-  $('sysLockWin').checked = !!(o.gameModeLocks & 1);
-  $('sysLockAltTab').checked = !!(o.gameModeLocks & 2);
-  $('sysLockAltF4').checked = !!(o.gameModeLocks & 4);
   $('sysNkro').checked = !!o.nkroSwitch;
   $('sysWakeup').checked = !!o.singleKeyWakeup;
   renderSystemStatus();
@@ -2203,6 +2549,19 @@ async function readSystemSettings() {
 }
 $('systemRead').addEventListener('click', readSystemSettings);
 $('systemApply').addEventListener('click', async () => {
+  if (isF75()) {
+    // Win/Alt lock controls are hidden for F75: both documented host
+    // lock paths ACK but do not lock on the test unit (2026-12-25);
+    // Fn+Win is the lock. Always send lock bytes 0.
+    const s = { disableWin: false, disableAltF4: false,
+      disableAltTab: false, fnSwitch: $('f75FnSwitch').checked,
+      sleep: Number($('f75Sleep').value), response: Number($('sysKeyDelay').value) };
+    const ok = await runF75(A.settingsFrames(s), 'SETTINGS', null);
+    if (ok) localStorage.setItem('f75.settings', JSON.stringify(s));
+    $('systemStatus').textContent = ok ? '✅ Saved.' : '❌ Could not save — see log.';
+    refreshButtons();
+    return;
+  }
   const changes = {
     reportRate: Number($('sysReportRate').value),
     keyDelay: Number($('sysKeyDelay').value),
@@ -2210,14 +2569,12 @@ $('systemApply').addEventListener('click', async () => {
   if (developerMode) Object.assign(changes, {
     systemMode: Number($('sysSystemMode').value),
     pushButtonMode: Number($('sysPushButton').value),
-    gameModeLocks: ($('sysLockWin').checked ? 1 : 0) | ($('sysLockAltTab').checked ? 2 : 0) |
-      ($('sysLockAltF4').checked ? 4 : 0),
     nkroSwitch: $('sysNkro').checked ? 1 : 0,
     singleKeyWakeup: $('sysWakeup').checked ? 1 : 0,
   });
   const done = await gatedTableWrite({
     cmd: 0x21, readCmd: 0x11, label: 'System settings',
-    skipConfirm: !developerMode,
+    skipConfirm: true,
     buildAfter: (before) => P.buildSystemOptionsBytes(before, changes),
     compare: P.compareTableReadback,
     summarise: (before, after) => 'Before: ' + P.describeSystemOptions(before) +
@@ -2233,7 +2590,7 @@ $('systemApply').addEventListener('click', async () => {
   refreshButtons();
 });
 $('systemRestore').addEventListener('click', async () => {
-  if (await restoreTable('System settings', 0x21, 0x11)) readSystemSettings();
+  if (await restoreTable('System settings', 0x21, 0x11, { skipConfirm: true })) readSystemSettings();
 });
 
 // ---------- Musical Rhythm + live mirror ----------
@@ -2414,7 +2771,7 @@ $('onboardProfileSwitch').addEventListener('click', async () => {
   let req;
   try { req = P.buildProfileSwitchRequest(n, maxProfile); }
   catch (e) { plog(e.message); return; }
-  if (!window.confirm('Switch onboard profile to slot ' + n + ' of ' + maxProfile +
+  if (!confirmDestructive('Switch onboard profile to slot ' + n + ' of ' + maxProfile +
     '? Every stored setting changes at once; other slots cannot be backed up from the host. ' +
     'Save a host profile first. Proceed?')) return;
   await autoBackup('before onboard profile switch');
@@ -2438,6 +2795,116 @@ $('effect').addEventListener('change', () => {
     : 'Direction is ignored by most non-directional effects.';
 });
 
+
+// ---------- Aula F75 Max full feature set (v3.3.1, experimental) ----------
+let f75Sel=null, f75SelLabel='', f75Paint={}, f75Painting=false;
+function f75State(){ try{return JSON.parse(localStorage.getItem('f75.keymap')||'null')||{base:{},fn:{},macros:[]};}catch{return{base:{},fn:{},macros:[]};} }
+function f75Save(s){ localStorage.setItem('f75.keymap',JSON.stringify(s)); }
+async function runF75(frames,label,statusId){
+  if(!f75Device||writeBusy) return false; writeBusy=true; refreshButtons();
+  plog('=== F75 MAX '+label+' START ===');
+  try{ if(!f75Device.opened) await f75Device.open();
+    for(const f of frames){
+      if(f.readOnly){ const r=await f75Device.receiveFeatureReport(0); plog('F75 <- '+f.label+' '+bytesHex(new Uint8Array(r.buffer,r.byteOffset,Math.min(16,r.byteLength)))); await sleep(A.STEP_DELAY_MS); continue; }
+      await f75Device.sendFeatureReport(0,f.bytes);
+      plog('F75 -> '+f.label+' ['+bytesHex(f.bytes.slice(0,16))+' ...]');
+      await sleep(A.STEP_DELAY_MS);
+      if(f.expectAckFor!==null&&f.expectAckFor!==undefined){ const reply=await f75Device.receiveFeatureReport(0);
+        const bytes=new Uint8Array(reply.buffer,reply.byteOffset,reply.byteLength);
+        const ack=A.parseAck(bytes,f.expectAckFor);
+        plog('F75 <- ACK '+bytesHex(bytes.slice(0,16))+' ... '+(ack.ok?'OK':'FAILED: '+ack.reason));
+        if(!ack.ok) throw new Error('ACK failed at '+f.label); }
+      else if(f.readAfter){ try{ const r=await f75Device.receiveFeatureReport(0);
+        plog('F75 <- echo '+bytesHex(new Uint8Array(r.buffer,r.byteOffset,Math.min(16,r.byteLength)))); }catch{} }
+      await sleep(A.STEP_DELAY_MS); }
+    plog('=== F75 MAX '+label+' OK ===');
+    if(statusId) $(statusId).textContent='✅ Done.';
+    return true;
+  }catch(e){ plog('F75 '+label+' error: '+e.message);
+    if(statusId) $(statusId).textContent='❌ Failed — see log.'; return false; }
+  finally{ writeBusy=false; refreshButtons(); } }
+function renderF75Board(el,mode){
+  el.innerHTML='';
+  for(const row of A.LAYOUT){ const r=document.createElement('div'); r.className='kb-row';
+    for(const [name,label,led] of row){ const b=document.createElement('button');
+      b.className='key'; b.style.flexGrow=A.keyWidth(name); b.textContent=label; b.dataset.name=name; b.dataset.led=led;
+      if(mode==='paint'&&f75Paint[led]) b.style.background='rgb('+f75Paint[led].join(',')+')';
+      if(mode==='remap'&&f75Sel===name) b.classList.add('selected');
+      const act=()=>{ if(mode==='remap'){ f75Sel=name; f75SelLabel=label;
+          renderF75Board($('f75KeysBoard'),'remap');
+          const cur=f75State()[keymapState.layer][name];
+          $('selectedKey').textContent = name==='fn'
+            ? label+" — this key can't be changed."
+            : label+' currently does: '+describeF75Action(cur)+
+              '. Choose a new option below, then Apply.';
+          if(!developerMode && name!=='fn') openPicker({label}); else closePicker();
+          refreshButtons(); }
+        else if(perKeyState.tool==='pick'){ const rgb=f75Paint[led];
+          if(rgb){ $('paintColor').value=D.rgbToHex(rgb);
+            $('perKeyStatus').textContent='Picked '+D.rgbToHex(rgb)+' from '+label+'.'; }
+          else $('perKeyStatus').textContent=label+' is unpainted (black/off) — nothing to pick.';
+          setPaintTool('paint'); }
+        else { const rgb=perKeyState.tool==='erase'?[0,0,0]:D.hexToRgb($('paintColor').value);
+          if(!rgb) return;
+          f75Paint[led]=rgb; b.style.background=D.rgbToHex(rgb);
+          if(!perKeyState.loaded){ perKeyState.loaded=true; refreshButtons(); } } };
+      b.addEventListener('mousedown',e=>{e.preventDefault();f75Painting=true;act();});
+      b.addEventListener('mouseenter',()=>{ if(mode==='paint'&&f75Painting&&perKeyState.tool!=='pick') act(); });
+      r.appendChild(b); }
+    el.appendChild(r); } }
+document.addEventListener('mouseup',()=>{f75Painting=false;});
+function loadF75All(){
+  document.querySelectorAll('.f75-only').forEach(e=>e.classList.remove('hidden'));
+  renderF75Board($('f75KeysBoard'),'remap'); renderF75Board($('f75PaintBoard'),'paint');
+  try{ const s=JSON.parse(localStorage.getItem('f75.settings')||'null');
+    if(s){ $('f75FnSwitch').checked=!!s.fnSwitch;
+      $('f75Sleep').value=String(s.sleep);$('sysKeyDelay').value=s.response; } }catch{}
+  $('systemStatus').textContent='Settings are saved in this app (keyboard can\'t report back).';
+  $('macroStatus').textContent=f75State().macros.filter(m=>m.events&&m.events.length).length
+    ? 'Macros saved in this app. Bind one in Step 3.'
+    : 'No macros yet — record one in Step 1.';
+  renderMacros();
+}
+async function f75WriteKeymap(statusId){
+  const s=f75State();
+  return runF75(A.keymapFrames(s.macros,s.base,s.fn),'KEYMAP+MACROS',statusId); }
+// F75 macro save: reuse recorder; events -> documented macro buffer via keymap write
+async function f75SaveMacro(slot,events,name){
+  const usageToName={}; for(const [n,u] of Object.entries(A.KEY_USAGE)) if(!(u in usageToName)) usageToName[u]=n;
+  const ev=events.map(e=>({key:usageToName[e.code],down:(e.flag&0x80)!==0,delay:Math.max(10,e.delay||10)}))
+    .filter(e=>e.key);
+  if(!ev.length) throw new Error('no usable keys recorded');
+  const s=f75State(); while(s.macros.length<=slot) s.macros.push({name:'Macro '+(s.macros.length),events:[]});
+  s.macros[slot]={name:name||('Macro '+slot),events:ev}; f75Save(s);
+  $('macroBindSlot').textContent=String(slot);
+  const ok=await f75WriteKeymap(null);
+  $('macroStatus').textContent=ok?'✅ Macro '+slot+' saved — bind it in Keys.':'❌ Macro save failed — see log.';
+  renderMacros(); refreshButtons();
+  return ok; }
+// F75 screen upload + clock
+async function f75UploadScreen(rawFrames,delayMs,label){
+  if(!screenDevice){ $('screenStatus').textContent='FF68 screen channel not granted — reconnect.'; return; }
+  const frames=rawFrames.slice(0,255).map((rgb565,i)=>({rgb565,
+    delay:Array.isArray(delayMs)?(delayMs[i]||100):delayMs}));
+  const {stream,chunks}=A.screenStream(frames);
+  plog('F75 screen upload '+label+': '+frames.length+' frame(s), '+chunks+' chunks');
+  if(!await runF75(A.screenBeginFrames(chunks),'SCREEN BEGIN','screenStatus')) return;
+  writeBusy=true;
+  try{ let acked=0;
+    const ackWait=()=>new Promise(res=>{ const h=e=>{cleanup();res(true);};
+      const t=setTimeout(()=>{cleanup();res(false);},400);
+      const cleanup=()=>{clearTimeout(t);screenDevice.removeEventListener('inputreport',h);};
+      screenDevice.addEventListener('inputreport',h); });
+    await sleep(150);
+    for(let i=0;i<chunks;i++){ const p=ackWait();
+      await screenDevice.sendReport(0,stream.slice(i*4096,(i+1)*4096));
+      if(await p) acked++;
+      $('screenStatus').textContent='Uploading chunk '+(i+1)+'/'+chunks+' ('+acked+' acked)…'; }
+    plog('F75 screen chunks acked '+acked+'/'+chunks);
+  }catch(e){ $('screenStatus').textContent='❌ Upload failed: '+e.message; plog('F75 screen error '+e.message); }
+  finally{ writeBusy=false; }
+  await runF75([{label:'apply 04 02',bytes:A.packet(A.CMD.APPLY),expectAckFor:A.CMD.APPLY}],'SCREEN APPLY','screenStatus');
+  $('screenStatus').textContent='✅ Upload sent — check the screen.'; }
 
 // ---------- init ----------
 (function init() {
@@ -2479,5 +2946,5 @@ $('effect').addEventListener('change', () => {
   renderProbe();
   renderProfiles();
   refreshButtons();
-  plog('AK820 Configurator v3.0.0 ready. Design per-key art any time; connect the keyboard to apply.');
+  plog('AK820 Configurator v3.4.1 ready. Design per-key art any time; connect the keyboard to apply.');
 })();

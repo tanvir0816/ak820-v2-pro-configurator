@@ -1,10 +1,13 @@
 # AK820 Configurator
 
-An **offline desktop configurator** for the **Ajazz AK820 V2 Pro** mechanical
-keyboard, built with Electron + WebHID. The official configuration tool is a
-web-based driver; this is a complete local application — no network, no
-account, no browser tab. Plug in the USB-C cable — or use the 2.4GHz
-dongle, which the official driver cannot configure over — and configure.
+An **offline, universal desktop configurator** for mechanical keyboards,
+built with Electron + WebHID. **Ajazz AK820 V2 Pro** and **Aula F75 Max**
+are recognised automatically by USB identity — no manual keyboard
+selection — and use **one identical interface** (same tabs, presets and
+flows); only the internal protocol/layout changes per model. No network,
+no account, no browser tab. Plug in the USB-C cable — or, on the AK820,
+use the 2.4GHz dongle, which the official driver cannot configure over —
+and configure.
 
 > ⚠️ **Unofficial project.** Not affiliated with or endorsed by Ajazz. No
 > Ajazz logos or assets are used. Use at your own risk, and keep the official
@@ -14,14 +17,26 @@ dongle, which the official driver cannot configure over — and configure.
 ![AK820 Configurator](docs/screenshot.png)
 -->
 
-## Features (v3.0)
+## Features (v3.4.1 — final universal build)
 
-- **Universal-configurator foundation (new in v2.0)** — keyboards are
-  recognised by USB identity (VID/PID/usage page) against a profile
-  registry (`src/registry.js`); the AK820 V2 Pro is profile #1. The UI
-  shows only features the matched profile declares. An unknown keyboard
-  gets read-only discovery (identity + usage pages + a shareable report)
-  and **no writes** — never guessed commands. See `docs/universal.md`.
+- **Universal configurator** — keyboards are recognised automatically
+  by USB identity (VID/PID/usage page) against a profile registry
+  (`src/registry.js`): Ajazz AK820 V2 Pro (profile #1, Sonix AA) and
+  Aula F75 Max (profile #2, FF13 feature reports). Whichever keyboard
+  connects works in the exact same UI; presets are single definitions
+  computed from each board's geometry, and saved presets apply on both.
+  The UI shows only features the matched profile declares. An unknown
+  keyboard gets read-only discovery (identity + usage pages + a
+  shareable report) and **no writes** — never guessed commands.
+  See `docs/universal.md`.
+- **Aula F75 Max (v3.1–v3.4.1)** — auto-detected (`0C45:800A`, FF13
+  command + FF68 screen), hardware-verified on the author's unit:
+  lighting (20 effects, brightness 0 = Off), per-key RGB, remap
+  (base/Fn), macros (100 slots, record/bind/playback), screen GIF +
+  clock sync, system sleep/response/Fn switch. **Win lock is Fn+Win
+  on the keyboard**: both documented host lock paths ACK but do not
+  lock on the test unit, so no lock controls are shown for this model
+  (firmware limitation, closed 2026-12-25). See `docs/aula-f75-max.md`.
 - **Developer mode (new in v2.2)** — off by default for a clean
   everyday UI (Keys, Lighting, Per-key RGB, Macros, Screen, System,
   Profiles). Turn it on in the sidebar to reveal the Device & log tab,
@@ -58,7 +73,7 @@ dongle, which the official driver cannot configure over — and configure.
   preset**, and it joins the Preset list under “My presets”
   (loadable/deletable, kept in the app). Built-in presets are
   computed from the layout geometry (Bangladesh flag, heart,
-  gradient, rainbow rows, checkerboard, WASD+arrows); selecting one
+  checkerboard, WASD+arrows); selecting one
   previews it, and **Set preset on keyboard** applies it in one click.
   Designing works offline; Apply is the gated stored-table write +
   automatic switch to per-key mode.
@@ -70,7 +85,7 @@ dongle, which the official driver cannot configure over — and configure.
   the raw Read/Write/Restore buttons. Profile restore writes macros too.
 - **System** — simple: **Appearance** (Dark / Light app theme,
   remembered), **return rate** (polling 1K–8K Hz) and **key response
-  time**, with one Apply. Win/Mac mode, knob mode, Win/Alt locks,
+  time**, with one Apply. Win/Mac mode, knob mode,
   NKRO and wakeup live in Developer mode (game-mode block
   0x11/0x21; a normal-mode Apply writes only the two visible fields,
   every other system byte is preserved exactly; sleep itself is
@@ -105,7 +120,7 @@ dongle, which the official driver cannot configure over — and configure.
   See `docs/light-bar.md`.
 - **Screen** — clock sync; image/GIF upload over FF67
   (128×128 verified on hardware 2026-12-24: calibration still and GIF
-  both display; still explicitly gated) with
+  both display; fixed 128×128 geometry, no selector) with
   drag-and-drop with a Cancel-selection button, animated preview of exactly what will be encoded,
   frame/delay/black-frame warnings, a built-in calibration still to
   test first, and single stills duplicated to 2 frames (a 1-frame
@@ -142,7 +157,7 @@ dongle, which the official driver cannot configure over — and configure.
 4. **Protected slots.** Knob, Fn and tail keymap slots are never
    reassigned; firmware-function entries are never introduced or moved.
 5. **Honest limits.** Clock sync has no read-back (echo only) and says so;
-   screen upload is experimental-gated; remap is wizard-gated.
+   screen upload is wired-only at fixed 128×128; remap is wizard-gated.
 
 Hardware-verified on the test unit: wired (`0C45:80B1`) full read dump
 and lighting write echo MATCH + read-back VERIFIED + restore
@@ -164,7 +179,7 @@ slot inferred) and baked into v2.1.0. Dongle remap, lighting and per-key design 
 ## Install
 
 ### From Releases (Windows)
-Download the installer (`AK820-Configurator-3.0.0-x64.exe`) or the portable
+Download the installer (`AK820-Configurator-3.4.1-x64.exe`) or the portable
 exe from the GitHub Releases page, run it, plug in the keyboard via USB-C
 (or the 2.4GHz dongle), close the official web driver, and click
 **Connect keyboard**.
@@ -197,7 +212,9 @@ waking before writing. (Screen image/GIF needs USB-C.)
 | Ajazz AK820 V2 Pro (USB wired) | `0C45:80B1` | ✅ Verified (lighting, per-key, screen/GIF, macros, system, Musical Rhythm) |
 | 2.4GHz dongle "HS USB Dongle" | `0C45:FEFC` | ✅ Full config proven (reads + lighting write); screen upload wired-only |
 | Bluetooth | — | ❌ Config interface not exposed |
+| Aula F75 Max (USB wired) | `0C45:800A` | ✅ Verified (lighting, per-key, remap, macros, screen/GIF, clock, sleep/response/Fn; Win lock Fn+Win only) |
 | AK820 Pro / MAX (older) | `0C45:8009` etc. | ❌ Different protocol family |
+| Unknown keyboards | — | 🔍 Read-only discovery, no writes |
 
 Protocol: Sonix AA/55 — wired `FF68` 64-byte command channel + `FF67`
 screen; dongle `FF80` 32-byte AA forwarding (24-byte data chunks), no

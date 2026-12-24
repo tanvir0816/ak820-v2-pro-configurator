@@ -64,8 +64,8 @@ test('v2.4.2 screen clock sync copy is minimal: Sync clock / Synced', () => {
   assert.doesNotMatch(html, /Sets the keyboard clock to this computer’s time/);
   assert.match(app, /'✅ Synced' : '❌ Sync failed'/);
   assert.doesNotMatch(app, /Clock sync sent/);
-  // confirm dialog with protocol detail is developer-mode only
-  assert.match(app, /!auto && developerMode && !window\.confirm\('Sync keyboard clock/);
+  // v3.3.3: clock sync is one-click, no confirm on any keyboard
+  assert.doesNotMatch(app, /window\.confirm\('Sync keyboard clock/);
 });
 
 test('v2.4.3 per-key toolbar: Save as preset replaces Rainbow fill, no row Apply', () => {
@@ -83,7 +83,7 @@ test('v2.4.3 per-key toolbar: Save as preset replaces Rainbow fill, no row Apply
   assert.match(html, /<h3>My presets<\/h3>/);
 });
 
-test('v2.6 system tab: normal mode only Appearance + return rate + response', () => {
+test('v2.6 system tab: normal mode Appearance + shared Keyboard controls (v3.3.2 locks normal)', () => {
   const html = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');
   const sys = html.slice(html.indexOf('id="tab-system"'), html.indexOf('id="tab-screen"'));
   assert.match(sys, /<h3>Appearance<\/h3>[\s\S]*id="themeDark"[\s\S]*id="themeLight"/);
@@ -91,11 +91,13 @@ test('v2.6 system tab: normal mode only Appearance + return rate + response', ()
   assert.match(sys, /Key response time[\s\S]*id="sysKeyDelay"/);
   // Everything else lives in the dev-only card.
   const devCard = sys.slice(sys.indexOf('dev-only'));
-  for (const id of ['sysSystemMode', 'sysPushButton', 'sysLockWin', 'sysLockAltTab',
-    'sysLockAltF4', 'sysNkro', 'sysWakeup', 'systemRead', 'systemRestore'])
+  for (const id of ['sysSystemMode', 'sysPushButton',
+    'sysNkro', 'sysWakeup', 'systemRead', 'systemRestore'])
     assert.ok(devCard.includes('id="' + id + '"'), id + ' is developer-mode only');
   const normalPart = sys.slice(0, sys.indexOf('dev-only'));
-  assert.doesNotMatch(normalPart, /sysSystemMode|sysNkro|Lock Win|NKRO|wakeup/i);
+  assert.doesNotMatch(normalPart, /sysSystemMode|sysNkro|NKRO|wakeup/i);
+  for (const id of ['sysLockWin','sysLockAltTab','sysLockAltF4'])
+    assert.ok(!normalPart.includes('id="' + id + '"'), id + ' removed both keyboards v3.3.7');
 });
 
 test('v2.6 light theme: full light palette via body class, dark default', () => {

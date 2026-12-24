@@ -1,4 +1,116 @@
+## v3.4.1 — per-key preset cleanup
+
+- Removed Gradient, Rainbow rows and the three Game presets
+  (FPS/LOL/Office) from the per-key preset list on both keyboards
+  (Tanvir, 2026-12-25). Remaining built-in presets: Bangladesh
+  flag, Heart, Checkerboard, WASD + arrows, plus saved/My presets.
+
+## v3.4.0 — final universal build
+
+- Removed the AK820 screen geometry selector (128×128 / 240×135 /
+  160×80 test options). 128×128 is hardware-verified on both the
+  AK820 V2 Pro and Aula F75 Max, so geometry is now fixed in code;
+  no selector in normal or Developer mode. The Developer-mode
+  calibration still remains.
+- Audit of leftover test options: slot wizard/probe and dongle/F75
+  probes stay Developer-mode-only diagnostics for re-checking a unit
+  or mapping a new profile; stale "Step 1" / experimental screen
+  copy cleaned up.
+- Universal configurator: Ajazz AK820 V2 Pro + Aula F75 Max
+  auto-detected by USB identity, one identical interface, presets
+  and flows; only the internal protocol/layout changes per profile.
+  Unknown keyboards stay read-only discovery with no writes.
+  Ready for GitHub push on approval.
+
+## v3.3.7 — AK820 Win lock also Fn+Win only
+
+- Tanvir reported 2026-12-25 the AK820 Win lock checkbox also does
+  not lock Win. Win/Alt+F4/Alt+Tab lock controls removed for both
+  keyboards (unified UI); shared note "Win lock: Fn+Win on keyboard"
+  (AK820 manual Fn+Win). AK820 game-mode lock byte is preserved from
+  fresh read, no longer editable.
+- AK820 Fn disable/switch: system byte 2 `fnSwitch` is documented
+  but exact semantics per-model and never hardware-verified; no UI
+  control exists and the byte is preserved on writes. Not claimed
+  working. (F75 Max Fn switch is separate and verified.)
+
+## v3.3.6 — F75 Win lock closed + universal support summary
+
+- F75 Max Win lock: probe A (0x17 settings) and probe B (0x07
+  game-mode) both failed to lock on the test unit (2026-12-25);
+  Fn+Win works. Firmware limitation — Win/Alt lock controls and
+  probe buttons removed for F75, "Win lock: Fn+Win on keyboard"
+  note shown, lock bytes always sent 0. System (sleep/response/Fn)
+  verified; no experimental F75 features remain.
+- Universal support: Ajazz AK820 V2 Pro + Aula F75 Max auto-detected
+  by USB identity, one identical interface/presets/flows, only the
+  internal protocol/layout changes per profile. Unknown keyboards
+  stay read-only discovery with no writes.
+
+## v3.3.5 — F75 Win lock probes
+
+- 0x17 settings frame verified byte-identical to all community sources; Win lock still does not take on Tanvir unit (Fn+Win works). Developer mode System tab adds probe A (source-exact, no finalize) and probe B (Chrispsz game-mode 0x07 report). Fn+Win shortcut noted in UI.
+
+## v3.3.4 — F75 Win lock fix + verified features
+
+- Settings transaction now reads data echo, applies, then finalizes 04 F0 (general documented transaction); Win lock retest needed.
+- Lighting/per-key/remap/macros/screen verified on Tanvir unit, experimental flags removed; system remains experimental.
+
 # Changelog
+
+## v3.3.3 — identical confirms + F75 heart/flag centred on key area
+- Confirm policy identical on every keyboard: normal applies (lighting,
+  per-key/preset, remap, macros, system, clock, screen, restores) are
+  one-click with no confirmation in normal and developer mode, like
+  Aula. Exactly one confirm for destructive actions only (factory
+  defaults, applying a saved profile/backup, deleting/replacing a
+  saved preset/profile, onboard profile switch, slot test/probe).
+  Composite writes (per-key colours + mode switch, profile blocks,
+  slot test/probe inner writes) never ask OK twice.
+- F75 Max preset geometry anchors to the 15.7u key area, not the
+  16.75u chassis: the display/knob beside F12 no longer push heart
+  and Bangladesh-flag disc right. Heart/flag now land centred on the
+  keys, same shape/count as AK820 (heart 50 vs 49 lit, flag disc 12).
+
+## v3.3.2 — one identical interface for every keyboard
+- Same tabs, controls, presets and flows whichever keyboard connects;
+  only internal protocol/layout data changes per profile. No separate
+  Aula vs Ajazz sections: Keys uses the same click-key picker, Per-key
+  the same toolbar/preset list (single preset definitions computed
+  from each board's geometry — flag/heart/WASD/checkerboard/rainbow/
+  game/gradient identical), Macros the same 3-step flow and list,
+  System the same Keyboard card, Lighting/Screen the same controls.
+  Saved presets use canonical key names and apply on both keyboards
+  (old AK820-keyed designs still load).
+- Only hardware-lacking features are gated (e.g. second colour,
+  Musical Rhythm/light bar, return rate on F75; sleep/Fn switch on
+  AK820; Load/Restore where the keyboard can't report back).
+- Fixed double board: only the connected profile's board shows.
+
+## v3.3.1 — F75 Max board rendering + flag preset fix
+- Per-key/Keys boards render as horizontal rows (kb-row CSS was missing, boards collapsed vertically); wide keys sized (Space/Shift/Enter).
+- Bangladesh flag preset uses same disc geometry as AK820 (centre 45% width, radius height/3, #006A4E/#F42A41) adapted to F75 layout.
+
+## v3.3.0 — F75 Max full feature set (experimental) + brightness Off
+- Brightness 0 = Off (mode-0 frame, effect remembered).
+- Per-key RGB (04 23), remap base/Fn (04 11/04 27, LED slots), macros
+  (04 19/04 15, up to 100), screen GIF/clock (FF68 chunks, 04 72/04 28),
+  settings (04 17 locks/sleep/response). All ACK-gated, experimental
+  until verified on the test unit; state saved in app.
+
+## v3.3.0 — F75 Max brightness 0 = Off
+- Brightness slider 0-5; 0 sends the mode-0 off frame (brightness byte 0 alone did not turn the light off on the test unit) and is labelled Off. Chosen effect is remembered, so raising brightness restores it.
+
+## v3.2.0 — F75 Max lighting (experimental)
+- FF13 probe verified on author's unit; lighting write enabled (20 effects, colour/rainbow/brightness/speed/direction), ACK-checked, last state saved locally. Other F75 features stay gated.
+
+## v3.1.0 — Aula F75 Max profile #2 (read-only)
+- Auto-detection: 0C45:800A recognised automatically, no manual selection.
+- FF13 feature-report framing module (src/aula-ff13.js) + Developer-mode
+  read-only probe (04 18 begin / ACK / 04 F0 finalize), fully logged.
+- All F75 Max write features gated off until hardware-verified; AK820
+  paths unchanged.
+
 
 ## 3.0.0 — 2026-12-24
 

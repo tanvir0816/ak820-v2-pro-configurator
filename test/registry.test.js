@@ -31,7 +31,7 @@ const unknownKb = {
 };
 
 test('registry: AK820 V2 Pro is profile #1 with the verified transports/features', () => {
-  assert.strictEqual(R.PROFILES.length, 1);
+  assert.strictEqual(R.PROFILES.length, 2);
   const p = R.PROFILES[0];
   assert.strictEqual(p.id, 'ak820-v2-pro');
   assert.strictEqual(p.name, 'Ajazz AK820 V2 Pro');

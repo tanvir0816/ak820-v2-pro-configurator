@@ -32,6 +32,6 @@ test('renderer scripts load together in one global scope', () => {
   assert.ok(sandbox.AK820Layout, 'layout global');
   assert.ok(sandbox.AK820Registry, 'registry global');
   assert.strictEqual(sandbox.AK820Registry.PROFILES[0].id, 'ak820-v2-pro');
-  assert.strictEqual(sandbox.AK820Designs.PRESETS.length, 9);
+  assert.strictEqual(sandbox.AK820Designs.PRESETS.length, 4);
   assert.strictEqual(sandbox.AK820Designs.PRESETS[0].id, 'bangladesh-flag');
 });
