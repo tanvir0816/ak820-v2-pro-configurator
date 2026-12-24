@@ -19,5 +19,5 @@ test('v3.3.6 F75 system verified, nothing experimental',()=>{
  assert.strictEqual(p.writesVerified,true);
  const m=R.matchDevice({vendorId:0x0c45,productId:0x800a,collections:[{usagePage:0xff13}]});
  assert.strictEqual(R.writesAllowed(m,'system'),true);
- assert.strictEqual(JSON.parse(fs.readFileSync('package.json','utf8')).version,'3.4.1');
+ assert.strictEqual(JSON.parse(fs.readFileSync('package.json','utf8')).version,'1.0.0');
 });

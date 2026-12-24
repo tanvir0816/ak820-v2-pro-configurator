@@ -372,7 +372,7 @@ test('developer mode: default off hides dev UI, toggle persists, log still recor
   assert.strictEqual(app.$('deviceMeta').classList.contains('dev-only'), true);
   assert.ok(app.$('probeOut'), 'log node stays in DOM while hidden');
   assert.ok(app.$('wizardTest') && app.$('probeScan'), 'wizard/probe nodes stay in DOM');
-  assert.match(app.$('probeOut').textContent, /v3.4.1 ready/, 'log records in normal mode');
+  assert.match(app.$('probeOut').textContent, /v1.0.0 ready/, 'log records in normal mode');
   assert.ok(app.$('slotGate').innerHTML === '' || /locked for this keyboard/.test(app.$('slotGate').innerHTML), 'no remap-ready line in normal mode');
 
   // Toggle ON: body class + persistence.

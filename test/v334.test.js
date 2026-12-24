@@ -10,5 +10,5 @@ test('v3.3.4 settings finalize + win byte',()=>{
 test('v3.3.4 only system experimental',()=>{
  const p=R.PROFILES.find(x=>x.id==='aula-f75-max');
  assert.deepStrictEqual([...p.experimentalFeatures],[]); // v3.3.7 system verified
- assert.strictEqual(JSON.parse(fs.readFileSync('package.json','utf8')).version,'3.4.1');
+ assert.strictEqual(JSON.parse(fs.readFileSync('package.json','utf8')).version,'1.0.0');
 });

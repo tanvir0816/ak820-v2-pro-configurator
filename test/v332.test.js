@@ -43,5 +43,5 @@ test('v3.3.2 same preset definitions compute on both boards',()=>{
  const flagF=D.buildPreset('bangladesh-flag',A.layoutKeys(),A.boardSize);
  assert.deepStrictEqual(flagF.g,[0xf4,0x2a,0x41]);
  assert.deepStrictEqual(flagF.esc,[0x00,0x6a,0x4e]);
- assert.strictEqual(JSON.parse(fs.readFileSync('package.json','utf8')).version,'3.4.1');
+ assert.strictEqual(JSON.parse(fs.readFileSync('package.json','utf8')).version,'1.0.0');
 });

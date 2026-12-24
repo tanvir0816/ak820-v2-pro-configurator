@@ -9,7 +9,7 @@ test('v3.3.7 no Win/Alt lock controls either keyboard, Fn+Win note shared',()=>{
  }
  assert.match(html,/<p class="hint">Win lock: Fn\+Win on keyboard\.<\/p>/);
  assert.doesNotMatch(app,/gameModeLocks:/);
- assert.strictEqual(JSON.parse(fs.readFileSync('package.json','utf8')).version,'3.4.1');
+ assert.strictEqual(JSON.parse(fs.readFileSync('package.json','utf8')).version,'1.0.0');
 });
 test('v3.3.7 AK820 lock+Fn bytes preserved, not editable (Fn disable unverified)',()=>{
  const cur=new Uint8Array(56); cur[1]=7; cur[2]=1; cur[4]=2; cur[5]=6;

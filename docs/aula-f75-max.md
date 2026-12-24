@@ -91,3 +91,94 @@ buttons for the F75 Max (AK820 lock controls unchanged), shows
 "Win lock: Fn+Win on keyboard", always sends lock bytes 0 in the
 0x17 settings block, and marks system verified for sleep/response/
 Fn switch. Do not retry host lock writes.
+
+## Dongle (05AC:024F) — lighting verified v3.6.0
+Tanvir unit discovery 2026-12-25: "2.4G Dongle" 05AC:024F, FF60:0061.
+Same SONiX dongle family as AK820 MAX/AULA F108 Pro (kernel note:
+F75 Max dongle hardware/firmware same as AK820 Pro dongle, different
+IDs). FF60 = 32-byte status reports: read-only query [20 01 00...sum]
+(sum of first 31 bytes at byte 31), reply [20 01 00 battery%]
+(Wireless-Device-Battery-Monitor sonix.cpp). FF59:0061 = 64-byte
+receiver channel (Chrispsz f75-max-web-driver FF59/FF60; native
+lighting/settings wireless per shadowhunterx222 studio, per-key/
+remap/macros USB-C only). v3.5.0: dongle auto-detected, Developer
+mode FF60 probe (read-only), lighting Apply over FF59 experimental
+and gated behind probe OK; all other writes USB-C only. Unverified
+on Tanvir unit until probe + lighting test.
+
+v3.5.1 probe v2 (Tanvir unit no-reply to single FF60 send
+2026-12-25): FF60 32B x3 retries + FF59 64B padded variants,
+2.5s each, full input logging. Chrispsz receiver is a different
+ID variant (3554:F790); Tanvir dongle 05AC:024F matches SONiX
+FF60 family (AK820 MAX/F108 Pro tested in sonix.cpp).
+
+v3.5.1 hardware result (2026-12-25): FF60 status probe OK
+(variant ff60-32, battery 79%), but lighting Apply — wired 04 13
+frames sent as output reports over FF59 — produced no change.
+Receiver lighting is a different documented frame family:
+32-byte output reports, commit [0F 00...sum8@31], 50 ms, LED
+[05 10 00 mode R G B 0 0 0 0 colorful brightness speed direction
+0 0 AA 55 0...sum8@31], mode 0 = off. Sources byte-identical:
+Chrispsz/f75-max-web-driver protocol.ts (rgbCommitReport/
+rgbLEDReport, route matrix FF60 raw -> FF59 raw/padded-64) and
+VitalyArt/Aula-F75-Max-Driver WirelessAulaDevice.swift
+(sendRawReport on FF60, 50 ms gap). donglover69/sonix-keyboard-
+studio (AK980 V2/F108 Pro, same 05AC:024F dongle) confirms FF60
+32B + sum8@31 framing but implements only battery/clock over
+dongle (config USB-only), so it does not document F75 lighting.
+shadowhunterx222 studio: native modes over receiver, per-key/
+remap/macros USB-C only. v3.6.0: Developer-mode dongle lighting
+probe sends variants with distinct static colours — A FF60-32
+RED (documented), B FF59-64 padded GREEN, C FF59-32 raw BLUE,
+D FF60-32 sequence twice MAGENTA (link-wake retry) — logging
+every frame/input; Tanvir confirms which visibly worked, and
+normal dongle Apply stays disabled until a variant is verified
+this session, then uses that exact variant. Unverified until
+he runs it.
+
+
+v3.6.0 hardware result (2026-12-25): variant A
+`ff60-32-commit-led` VERIFIED on Tanvir unit — static RED first,
+then normal effect change over dongle worked. Dongle lighting is
+a verified feature; Apply enabled on connect without probe
+(dev probes kept). Sidebar battery % from FF60 status on connect.
+Per-key/remap/macros/screen/system remain USB-C only.
+
+## v3.7.0 dongle per-key + remap (experimental, probe-gated)
+VitalyArt/Aula-F75-Max-Driver (AulaCore.swift AulaWirelessReports,
+Keymap.swift wirelessReports, KeyboardMacro.swift wirelessReports;
+README: receiver supports per-key RGB, remap, macros; tests pin
+framing) documents: chunk [cmd,len,index,28B data,sum8@31] on FF60
+32B; per-key = LED report mode 0x80 (05 10 00 80, brightness@12,
+speed 0, AA55@17) + cmd 0x14 chunks of the 576B persistent table
+(record for every LED incl. 96/97/98; 21 chunks, last len 16);
+keymap base cmd 0x10 / Fn cmd 0x12, same 576B tables as wired
+04 11/04 27; macros cmd 0x09, padded payload AA55 at padded end,
+final header len = original remainder. writeConfirmed: wake
+battery query 20 01 (wait [20 01 00], ignored), each report resent
+up to 4x until input echoes first 3 bytes (300 ms), 35 ms after.
+Chrispsz/f75-max-web-driver protocol.ts: receiver only 0F/05/07/20,
+no per-key/keymap (Keys = tester). shadowhunterx222 studio claims
+per-key/remap/macros USB-C only — verified as that app's stated
+limitation, contradicted by VitalyArt. w33ble: wired only, no
+receiver support. donglover69/sonix-keyboard-studio (AK980/F108
+Pro same dongle): FF60 reply echoes first 3 bytes, 28B chunks,
+config USB-only in their app. Implemented exactly as documented;
+Developer-mode probes gate normal Apply: WASD-red visual confirm
+(per-key), Caps->Ctrl functional confirm + automatic restore of
+saved base layer (remap). Unverified on Tanvir unit until probes.
+
+## v3.8.0 dongle per-key + remap verified; macros experimental probe
+Hardware result (2026-12-25): Tanvir confirmed BOTH v3.7.0 probes
+on his unit — WASD red (per-key 0x14) and Caps acted as Ctrl
+(remap 0x10, auto-restored). Per-key + remap moved to dongle
+transport verifiedFeatures; normal Apply enabled on connect with
+no probe (same pattern as dongle lighting v3.6.0). Dev probes kept
+as re-checks. Macros cmd 0x09 frame exists (VitalyArt
+wirelessReports, implemented v3.7.0) but is not yet verified:
+v3.8.0 adds a Developer-mode macro probe — Caps-tap test macro in
+first empty slot bound to End, functional confirm (End toggles
+Caps Lock light), automatic restore of saved macro library + base
+layer; only a Yes unlocks dongle macro writes this session.
+Remap-only dongle writes send keymap layers only (macro library
+no longer rides along unverified). Screen/system/clock USB-C only.

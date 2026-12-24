@@ -99,6 +99,25 @@ const __registryExports = (() => {
       verifiedFeatures: ['lighting','perKey','keys','macros','screen','system'], // hardware-verified 2026-12-24/25; system = sleep/response/Fn (Win/Alt host locks do not take — Fn+Win only, see docs/aula-f75-max.md)
       transports: [
         {
+          kind: 'dongle',
+          vendorId: 0x05ac,
+          productId: 0x024f,
+          usagePage: 0xff60,       // 32-byte status reports (20 01 battery)
+          usage: 0x0061,
+          screenUsagePage: null,
+          screenUsage: null,
+          // Dongle hardware-verified on Tanvir unit 2026-12-25:
+          // lighting variant A ff60-32-commit-led (RED first, then
+          // effect change worked); per-key WASD-red probe and remap
+          // Caps->Ctrl probe both confirmed (v3.7.0 probes, made
+          // permanent v3.8.0 — Apply needs no probe). Macros
+          // receiver frame (0x09 chunks, VitalyArt) documented but
+          // not yet verified: experimental, Developer-mode probe-
+          // gated in the UI. Screen/system/clock stay USB-C only.
+          verifiedFeatures: ['lighting', 'perKey', 'keys'],
+          experimentalFeatures: ['macros'],
+        },
+        {
           kind: 'wired',
           vendorId: 0x0c45,
           productId: 0x800a,
@@ -117,7 +136,7 @@ const __registryExports = (() => {
         system: true, // verified sleep/response/Fn; locks Fn+Win only
         profiles: false,
         backup: false,
-        dongle: false,
+        dongle: true, // auto-detected; lighting/per-key/remap verified over dongle, macros experimental, screen/system/clock USB-C
         musicalRhythm: false,
         liveMirror: false,
         lightBar: false,
@@ -433,6 +452,10 @@ const __registryExports = (() => {
       // Per-feature gate: unverified profile may write only its
       // experimental features (F75 Max: lighting in v3.2.0).
       if (arguments.length > 1 && arguments[1]) {
+        const tr = profile.transports.find((t) => t.kind === match.transportKind);
+        if (tr && (Array.isArray(tr.experimentalFeatures) || Array.isArray(tr.verifiedFeatures)))
+          return ((tr.experimentalFeatures || []).includes(arguments[1]) ||
+            (tr.verifiedFeatures || []).includes(arguments[1])) && featureEnabled(match, arguments[1]);
         if (profile.writesVerified !== false) return featureEnabled(match, arguments[1]);
         return ((profile.experimentalFeatures || []).includes(arguments[1]) || (profile.verifiedFeatures || []).includes(arguments[1])) &&
           featureEnabled(match, arguments[1]);

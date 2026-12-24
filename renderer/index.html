@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>AK820 Configurator</title>
+<title>KeyForge Configurator</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -11,8 +11,8 @@
   <div class="brand">
     <img class="logo-img" src="../build/icon.png" alt="" aria-hidden="true">
     <div>
-      <h1>AK820 Configurator</h1>
-      <p class="sub">Offline keyboard configurator · v3.4.1<br>Unofficial, not affiliated with Ajazz</p>
+      <h1>KeyForge Configurator</h1>
+      <p class="sub">Offline keyboard configurator · v1.0.0<br>Unofficial, not affiliated with Ajazz</p>
     </div>
   </div>
   <div class="connbox">
@@ -204,7 +204,7 @@
     </div>
   </div>
   <p class="hint normal-only">Pick a preset or paint your own design (click or drag across keys), then Apply. Unpainted keys turn off. Presets are the same on every keyboard.</p>
-  <p class="hint dev-only">One preset list and toolbar for all keyboards: presets are computed from the connected board's geometry with the same definitions, so flag/heart/WASD/etc. look the same on AK820 and F75 Max. Painting works with no keyboard connected. AK820 Apply writes the gated 512-byte table (cmd 24) + per-key mode; F75 Max Apply sends the ACK-gated 04 23 table. Unpainted keys are written black/off.</p>
+  <p class="hint dev-only">One preset list and toolbar for all keyboards: presets are computed from the connected board's geometry with the same definitions, so flag/heart/WASD/etc. look the same on AK820 and F75 Max. Painting works with no keyboard connected. AK820 Apply writes the gated 512-byte table (cmd 24) + per-key mode; F75 Max wired Apply sends the ACK-gated 04 23 table; dongle Apply sends receiver 0x14 chunks (hardware-verified, no probe). Unpainted keys are written black/off.</p>
 <div class="card controls-card">
   <div class="row toolrow">
     <label class="inline-label">Paint colour <input type="color" id="paintColor" value="#00c8ff"></label>
@@ -400,6 +400,12 @@
         <button id="dongleProbe" class="ak820-only" disabled>Dongle read-only probe v2 (FF80 AA 10)…</button>
         <button id="dongleReads" class="ak820-only" disabled>Dongle config reads (effect + keymaps)…</button>
         <button id="f75Probe" class="f75-only hidden" disabled>Aula F75 Max FF13 probe (read-only)…</button>
+        <button id="f75DongleProbe" class="f75-only hidden" disabled>Aula F75 Max dongle probe FF60 (read-only)…</button>
+        <button id="f75DongleLightingProbe" class="f75-only hidden" disabled>Aula F75 Max dongle lighting probe (variants)…</button>
+        <button id="f75DonglePerKeyProbe" class="f75-only hidden" disabled>Aula F75 Max dongle per-key probe (WASD red)…</button>
+        <button id="f75DongleRemapProbe" class="f75-only hidden" disabled>Aula F75 Max dongle remap probe (Caps→Ctrl, auto-restore)…</button>
+        <button id="f75DongleMacroProbe" class="f75-only hidden" disabled>Aula F75 Max dongle macro probe (End plays Caps-tap, auto-restore)…</button>
+        <p class="hint f75-only hidden">Dongle lighting/per-key/remap are hardware-verified and need no probe (probes above re-check a unit). Dongle macros are experimental (VitalyArt receiver frame 0x09, ACK-echo confirmed): normal dongle macro writes stay disabled until the macro probe is functionally confirmed this session. Screen/system/clock stay USB-C.</p>
       </div>
       <pre id="deviceOut">No device inspected yet.</pre>
     </div>
@@ -418,7 +424,7 @@
 
 <section id="tab-about" class="panel hidden">
   <h2>About</h2>
-  <p><strong>AK820 Configurator v3.4.1</strong> — offline configurator for the Ajazz AK820 V2 Pro (USB-C and 2.4GHz dongle). Keyboards are recognised automatically and use the same interface; only the internal protocol changes per model. Ajazz AK820 V2 Pro and Aula F75 Max are auto-detected and share this interface. F75 Max lighting, per-key, remap, macros, screen and system settings (sleep/response/Fn) are hardware-verified; Win/Alt locks on both keyboards are Fn+Win on the keyboard (host lock writes do not take on either test unit). No account, no browser tab.</p>
+  <p><strong>KeyForge Configurator v1.0.0</strong> — offline universal keyboard configurator. Keyboards are recognised automatically and use the same interface; only the internal protocol changes per model. Ajazz AK820 V2 Pro and Aula F75 Max are auto-detected and share this interface. F75 Max lighting, per-key and remap are hardware-verified wired and over the 2.4GHz dongle; macros, screen and system settings (sleep/response/Fn) are hardware-verified wired, dongle macros experimental and probe-gated, screen/system/clock USB-C only; Win/Alt locks on both keyboards are Fn+Win on the keyboard (host lock writes do not take on either test unit). No account, no browser tab.</p>
   <p>Unofficial project. Not affiliated with or endorsed by Ajazz. No Ajazz logos or assets are used. Keep the official web driver (ajazz.driveall.cn) bookmarked as your recovery path.</p>
   <div class="dev-only">
   <h3>Safety model</h3>
@@ -460,6 +466,7 @@
 <script src="../src/designs.js"></script>
 <script src="../src/registry.js"></script>
 <script src="../src/aula-ff13.js"></script>
+<script src="../src/aula-dongle.js"></script>
 <script src="layout.js"></script>
 <script src="app.js"></script>
 </body>

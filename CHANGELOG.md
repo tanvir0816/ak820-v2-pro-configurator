@@ -1,3 +1,108 @@
+## v1.0.0 — KeyForge Configurator (first KeyForge release)
+
+- Versioning restarts at **1.0.0**: KeyForge Configurator 1.0.0 is
+  formerly AK820 Configurator 3.x (latest 3.x build: v3.8.1, below).
+  Same universal app — Ajazz AK820 V2 Pro + Aula F75 Max auto-detected,
+  one identical interface, dongle lighting/per-key/remap verified,
+  AK820 per-key Apply speed fix included. No functional change from
+  v3.8.1; this is the first release under the KeyForge name.
+
+## v3.8.1 — AK820 per-key Apply speed
+
+- Tanvir 2026-12-25: Aula dongle per-key fast, Ajazz late. Profiled:
+  chunk size was not the cause (wired 56B / dongle 24B data is the
+  documented payload limit; Aula dongle is 28B/frame, wake + mode +
+  21 chunks, no backup/fresh/read-back reads). AK820 Apply sent
+  92 frames wired / 199 dongle: fresh read + FULL auto-backup
+  re-read of every block (incl. macros) + pre-write re-read +
+  write + read-back + effect mode switch, plus 2x300ms sleeps, and
+  the visible change only lands at the final mode switch.
+- Fix: gated-write backup is now block-scoped, built from the
+  fresh read already done (per-key also captures the 16B effect
+  block in 1 frame and reuses it for the mode switch); pre-write
+  re-read and both 300ms sleeps removed. Echo-check per chunk and
+  full read-back verification unchanged; full backups still happen
+  before profile/screen/clock/onboard-profile switch.
+- Result: 33 frames wired / 69 dongle, 0ms artificial delay
+  (`perKeyApplyFramePlan` in src/protocol.js, counts in tests).
+
+## v3.8.0 — F75 Max dongle per-key + remap verified (final)
+
+- Hardware-verified on Tanvir unit 2026-12-25: both v3.7.0 dongle
+  probes confirmed — per-key WASD turned red, remap Caps acted as
+  Ctrl (auto-restored). Dongle per-key + remap are now verified
+  features: Apply (incl. presets, picker, staged, restore) works
+  over the 2.4GHz dongle immediately on connect, no probe needed.
+  Developer-mode probes kept to re-check a unit.
+- Dongle macros (receiver cmd 0x09, VitalyArt) remain experimental:
+  new Developer-mode macro probe writes a Caps-tap test macro to
+  the first empty slot, binds it to End, functional confirm (End
+  toggles Caps Lock), then automatically restores saved macros +
+  base layer. Only a Yes unlocks dongle macro writes this session.
+  Remap-only dongle writes no longer carry the macro library.
+- Screen/system/clock stay USB-C only on F75 Max.
+
+## v3.7.0 — F75 Max dongle per-key + remap (experimental, probe-gated)
+
+- Research: VitalyArt/Aula-F75-Max-Driver documents receiver table
+  writes (AulaCore AulaWirelessReports/Keymap/KeyboardMacro, README
+  receiver row, unit tests): 32B FF60 chunks [cmd,len,index,28B,
+  sum8@31], per-key cmd 0x14 after LED mode-0x80 report, keymap
+  base 0x10 / Fn 0x12 (same 576B tables as wired), macros 0x09;
+  wake battery query, ACK = input echo of first 3 bytes, 4 retries,
+  35 ms. Chrispsz protocol.ts has no receiver per-key/keymap frames
+  (0F/05/07/20 only); shadowhunterx222 studio's USB-C-only claim is
+  its own app limitation, contradicted by VitalyArt; w33ble wired
+  only; donglover69 corroborates FF60 3-byte echo + 28B chunks.
+- Developer-mode probes: per-key paints WASD red only (visual
+  confirm); remap temporarily Caps->Ctrl on saved base layer
+  (functional confirm, then automatic restore). Normal dongle
+  per-key/remap Apply (incl. preset, picker, staged, restore,
+  macros with remap) unlocks only after the matching probe confirms
+  this session. Dongle lighting stays verified/permanent (v3.6.0).
+  Screen/system/clock stay USB-C. Unverified on Tanvir unit until
+  probes run.
+
+## v3.6.0 — F75 Max dongle lighting verified (final)
+
+- Hardware-verified on Tanvir unit 2026-12-25: variant A
+  `ff60-32-commit-led` — keyboard turned RED first, then a normal
+  effect change over the dongle worked.
+- Dongle lighting is now a verified feature: Lighting Apply over
+  the 2.4GHz dongle works immediately on connect, no probe needed.
+  Developer-mode probes kept for re-checking a unit.
+- Sidebar shows dongle battery % on connect (FF60 status query).
+- Per-key/remap/macros/screen/system remain USB-C only on F75 Max.
+
+## v3.5.2 — F75 Max dongle lighting variants
+
+- v3.5.1 result on Tanvir unit: FF60 status probe OK (battery
+  79%) but wired 04 13 lighting frames over FF59 changed nothing.
+- Documented receiver lighting implemented: 32B commit 0F +
+  LED 05 reports, sum8@31, AA55@17 (Chrispsz/f75-max-web-driver
+  + VitalyArt/Aula-F75-Max-Driver, byte-identical).
+- Developer mode dongle lighting probe: variants A FF60-32 RED,
+  B FF59-64 padded GREEN, C FF59-32 BLUE, D FF60-32 x2 MAGENTA;
+  visual confirm per variant, full frame/input logging.
+- Normal dongle lighting Apply disabled until a variant is
+  visually verified this session; then uses that exact variant.
+
+## v3.5.1 — F75 Max dongle probe v2
+
+- Probe now tries documented variants sequentially: FF60 32B status
+  x3 (first request can go unanswered while 2.4G link wakes —
+  sonix.cpp), then FF59 64B padded status (checksum@31, @63).
+  2.5s per variant, all input reports on both channels logged with
+  reportId/full hex, collection report sizes logged. No feature-
+  report variant (none exposed/documented for this query).
+
+## v3.5.0 — Aula F75 Max dongle (experimental)
+
+- F75 Max 2.4G dongle (05AC:024F, FF60) auto-detected; Developer
+  mode read-only FF60 status/battery probe (20 01 + checksum).
+- Lighting over dongle FF59 experimental, gated behind probe OK;
+  per-key/remap/macros/screen/system remain USB-C only.
+
 ## v3.4.1 — per-key preset cleanup
 
 - Removed Gradient, Rainbow rows and the three Game presets
@@ -770,14 +875,14 @@ closing the write gate. See docs/screen-upload.md.
   Electron's one-time callback. Session wiring is now once-per-session
   (WeakSet) with a strictly-once callback guard; regression tests added.
 
-## 1.0.1 — 2026-12-19
+## 1.0.1 (AK820 Configurator era) — 2026-12-19
 
 - Fix dongle probe interface selection: v1.0 sent the FF80 probe on the
   FF70 interface (first FEFC device), which answered `0F 01 FE 0E...`.
   Probe v2 targets FF80:0001 specifically and tries documented AA 10
   framings sequentially (32/64-byte, truncated/wired header), read-only.
 
-## 1.0.0 — 2026-12-19
+## 1.0.0 (AK820 Configurator era) — 2026-12-19
 Complete standalone application release.
 - Key remapping (base + Fn) with slot-map verification wizard gate
 - Lighting effects with names, live RAM preview

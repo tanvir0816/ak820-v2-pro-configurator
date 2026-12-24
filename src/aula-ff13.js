@@ -196,6 +196,15 @@ const __aulaFf13Exports = (() => {
       if(!Number.isInteger(i)||i<0||i>=144) throw new RangeError('led');
       t.set([i,rgb[0]&255,rgb[1]&255,rgb[2]&255],i*4); }
     t[TABLE_SIZE-2]=0xaa;t[TABLE_SIZE-1]=0x55; return t; }
+  // VitalyArt F75MaxLighting.persistentTable: a record for EVERY LED
+  // (index byte even when black), incl. Fn 96, the unlabelled 97 and
+  // RCtrl 98. Wired path keeps colorTable above (hardware-verified);
+  // the dongle per-key candidate uses this exact table.
+  function colorTablePersistent(colors){ const t=new Uint8Array(TABLE_SIZE);
+    const leds=new Set([...Object.values(LEDS),97]);
+    for(const led of leds){ const rgb=(colors||{})[led]||[0,0,0];
+      t.set([led,rgb[0]&255,rgb[1]&255,rgb[2]&255],led*4); }
+    t[TABLE_SIZE-2]=0xaa;t[TABLE_SIZE-1]=0x55; return t; }
   function tableFrames(block,table,label){ const f=[
       {label:'begin 04 18',bytes:packet(CMD.BEGIN),expectAckFor:CMD.BEGIN},
       {label:'select '+label,bytes:packet(block,{8:TABLE_SIZE/REPORT_SIZE}),expectAckFor:block}];
@@ -207,7 +216,11 @@ const __aulaFf13Exports = (() => {
   function perKeyFrames(colors,brightness){ return [
       ...lightingFrames({mode:0x80,rgb:[0,0,0],brightness:Math.max(1,Math.min(5,brightness||5)),speed:0,direction:0,rainbow:false}),
       ...tableFrames(CMD.PER_KEY,colorTable(colors),'per-key 04 23')]; }
-  function macroBuffer(macros){ macros=macros||[];
+  // Used macro-library bytes only (400B descriptors + records, no
+  // padding/trailer): the dongle macro framing pads + AA55 itself
+  // (VitalyArt F75MaxMacros.wirelessReports). Wired macroBuffer adds
+  // the 64B-page padding + AA55 exactly as before.
+  function macroLibraryBytes(macros){ macros=macros||[];
     const total=macros.length+macros.reduce((s,m)=>s+(m.events||[]).length,0);
     if(total*8>2700) throw new RangeError('macros too large for keyboard memory');
     const buf=new Uint8Array(MACRO_BUFFER_MAX); let offset=MACRO_SLOTS*4;
@@ -219,9 +232,13 @@ const __aulaFf13Exports = (() => {
       buf[i*4]=offset&255;buf[i*4+1]=offset>>8;
       buf[offset]=(rec.length/4)&255;buf[offset+1]=(rec.length/4)>>8;
       buf.set(rec,offset+8); offset+=8+rec.length; });
-    const size=(Math.floor(offset/REPORT_SIZE)+(offset%REPORT_SIZE===0?1:2))*REPORT_SIZE;
+    if(offset>MACRO_BUFFER_MAX) throw new RangeError('macros too large');
+    return buf.slice(0,offset); }
+  function macroBuffer(macros){ const used=macroLibraryBytes(macros);
+    const size=(Math.floor(used.length/REPORT_SIZE)+(used.length%REPORT_SIZE===0?1:2))*REPORT_SIZE;
     if(size>MACRO_BUFFER_MAX) throw new RangeError('macros too large');
-    buf[size-2]=0xaa;buf[size-1]=0x55; return buf.slice(0,size); }
+    const buf=new Uint8Array(size); buf.set(used);
+    buf[size-2]=0xaa;buf[size-1]=0x55; return buf; }
   function keymapFrames(macros,base,fn){ const mb=macroBuffer(macros); const f=[
       {label:'macro begin 04 19',bytes:packet(CMD.MACRO_BEGIN),expectAckFor:CMD.MACRO_BEGIN},
       {label:'macro select 04 15',bytes:packet(CMD.MACRO_DATA,{8:mb.length/REPORT_SIZE}),expectAckFor:CMD.MACRO_DATA}];
@@ -284,8 +301,8 @@ const __aulaFf13Exports = (() => {
     STEP_DELAY_MS, TRAILER, CMD,
     packet, beginPacket, finalizePacket, probeFrames, parseAck, LIGHTING_MODES, lightingData, lightingFrames,
     TABLE_SIZE, MACRO_SLOTS, LAYOUT, LEDS, KEY_WIDTHS, keyWidth, layoutKeys, boardSize, flagPaint, KEY_USAGE, MEDIA, SLEEP_MINUTES,
-    actionSlot, layerTable, colorTable, tableFrames, perKeyFrames,
-    macroBuffer, keymapFrames, settingsData, settingsFrames, settingsFramesNoFinalize, gameModeData, gameModeFrames,
+    actionSlot, layerTable, colorTable, colorTablePersistent, tableFrames, perKeyFrames,
+    macroBuffer, macroLibraryBytes, keymapFrames, settingsData, settingsFrames, settingsFramesNoFinalize, gameModeData, gameModeFrames,
     clockData, clockFrames, screenStream, screenBeginFrames,
   };
 })();

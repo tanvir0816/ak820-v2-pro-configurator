@@ -22,7 +22,7 @@ test('v33 F75 per-key/remap/macro/settings/clock/screen framing',()=>{
  assert.strictEqual(ss.chunks,9); assert.strictEqual(ss.stream[0],1); assert.strictEqual(ss.stream[1],50);
  const m=R.matchDevice({vendorId:0x0c45,productId:0x800a,collections:[{usagePage:0xff13,usage:1}]});
  for(const f of ['lighting','perKey','keys','macros','screen','system']) assert.strictEqual(R.writesAllowed(m,f),true,f);
- assert.strictEqual(JSON.parse(fs.readFileSync('package.json','utf8')).version,'3.4.1');
+ assert.strictEqual(JSON.parse(fs.readFileSync('package.json','utf8')).version,'1.0.0');
  const app=fs.readFileSync('renderer/app.js','utf8');
  for(const s of ['f75WriteKeymap','f75SaveMacro','f75UploadScreen','loadF75All']) assert.ok(app.includes(s),s);
 });

@@ -4,6 +4,7 @@ const L = window.AK820Layout;
 const D = window.AK820Designs;
 const R = window.AK820Registry;
 const A = window.AulaFF13;
+const AD = window.AulaDongle;
 const $ = (id) => document.getElementById(id);
 const hex = (v, n = 4) => v.toString(16).toUpperCase().padStart(n, '0');
 const bytesHex = (buf) => P.toHex(buf instanceof Uint8Array ? buf : new Uint8Array(buf));
@@ -88,9 +89,14 @@ function applyDeveloperMode(on, persist = true) {
 let cmdDevice = null;      // FF68 wired (or FF68-over-dongle if ever exposed)
 let screenDevice = null;   // FF67
 let dongleDevice = null;   // FEFC FF70/FF80, discovery/passive only
-let f75Device = null;      // Aula F75 Max FF13 command handle (read-only profile)
+let f75Device = null;      // Aula F75 Max FF13 wired / FF60 dongle handle
+let f75CmdDevice = null;   // F75 dongle FF59 64B channel (dev probes)
+let f75Dongle = false;     // connected via 05AC:024F dongle
+let f75DongleProbeOk = false; // FF60 status ACK this session (battery/link proof)
+let f75DongleLightingVariant = null; // dev probe result only; normal Apply uses verified variant
+let f75DongleMacroOk = false;  // v3.8.0: dongle macros (0x09) experimental — probe-confirmed this session only; per-key/remap verified permanent
 let linkKind = null;       // 'wired' | 'dongle-ff68' | 'dongle-ff80'
-let dongleBattery = null;  // from FF80 AA 10 probe/status
+let dongleBattery = null;  // AK820 FF80 / F75 FF60 status battery %
 let dongleReadsOk = false; // diagnostic only: effect+keymap reads succeeded this session (writes use the same gated fresh-read flow as wired)
 let writeGateOpen = true;
 let connectedAt = 0;
@@ -253,6 +259,29 @@ async function autoBackup(reason) {
   } catch (e) { plog('Auto-backup failed: ' + e.message); return null; }
 }
 
+// v1.0.0: block-scoped backup for gated writes. The old path re-read
+// every block (incl. 912B macros) before EVERY write — the main
+// reason AK820 per-key Apply felt late vs Aula dongle (wake+mode+
+// 21 chunks, no backup reads). The fresh read of the target block
+// is already done, so the backup profile is built from it (+ any
+// extra blocks the composite op will also change, read once here).
+// Full backups still happen before profile/screen/clock/onboard
+// switch via autoBackup(). Returns profile or null; caller aborts
+// the write if the backup could not be persisted.
+async function scopedBackup(label, blocks) {
+  try {
+    const profile = P.makeProfile('Auto-backup ' + label, blocks,
+      { device: hex(cmdDevice.vendorId) + ':' + hex(cmdDevice.productId) + (isDongle() ? ' dongle' : '') });
+    const backups = loadJSONArray('ak820.backups');
+    backups.unshift(profile);
+    if (!saveJSON('ak820.backups', backups.slice(0, 10))) return null;
+    renderProfiles();
+    plog('Auto-backup saved before write (' + label + ', block-scoped: ' +
+      Object.keys(blocks).join('+') + (isDongle() ? ', over dongle' : '') + ').');
+    return profile;
+  } catch (e) { plog('Auto-backup failed: ' + e.message); return null; }
+}
+
 // ---------- gated whole-table write ----------
 async function gatedTableWrite(opts) {
   if (writeBusy) { plog('A write is already in progress — wait for it to finish. No write sent.'); return false; }
@@ -260,7 +289,7 @@ async function gatedTableWrite(opts) {
   try { return await gatedTableWriteInner(opts); }
   finally { writeBusy = false; refreshButtons(); }
 }
-async function gatedTableWriteInner({ cmd, readCmd, label, buildAfter, compare, summarise, skipBackup, softReadback, sizeOverride, skipConfirm }) {
+async function gatedTableWriteInner({ cmd, readCmd, label, buildAfter, compare, summarise, skipBackup, softReadback, sizeOverride, skipConfirm, backupExtraBlocks, onBackup, knownBefore }) {
   if (!cmdDevice) return false;
   try { P.assertTransportWriteAllowed(cmd, transportKind()); }
   catch (e) { plog(e.message); return false; }
@@ -268,7 +297,12 @@ async function gatedTableWriteInner({ cmd, readCmd, label, buildAfter, compare, 
   const wait = settleRemaining();
   if (wait > 0) { plog('Waiting ' + Math.ceil(wait / 1000) + 's settle time after connect…'); await sleep(wait); }
   const size = sizeOverride || P.WRITE_BLOCKS[cmd].size;
-  const before = await readBlock(readCmd, size, label + ' (fresh read)', true);
+  // knownBefore: caller just read this block itself (per-key Apply
+  // reads effect once for its scoped backup and reuses it for the
+  // mode switch — the colour-table write cannot change it).
+  const before = knownBefore && knownBefore.length === size
+    ? Uint8Array.from(knownBefore)
+    : await readBlock(readCmd, size, label + ' (fresh read)', true);
   if (!before) { plog(label + ': fresh read failed; no write sent.'); return false; }
   let after;
   try { after = buildAfter(Uint8Array.from(before)); }
@@ -284,19 +318,28 @@ async function gatedTableWriteInner({ cmd, readCmd, label, buildAfter, compare, 
     'Official driver stays your recovery path.');
   if (!ok) { plog(label + ' cancelled; nothing written.'); return false; }
   if (!skipBackup) {
-    const backup = await autoBackup(label);
+    // Block-scoped backup from the fresh read (v1.0.0): no full
+    // re-read of every block, no pre-write re-read — `before` was
+    // read moments ago and nothing else writes in between
+    // (writeBusy serialises gated writes).
     const backupKey = { 0x22: 'baseKeymap', 0x26: 'fnKeymap', 0x23: 'effect', 0x24: 'perKeyColors', 0x25: 'macros', 0x21: 'systemOptions' }[cmd];
+    const blocks = {};
+    if (backupKey) blocks[backupKey] = before;
+    for (const extra of backupExtraBlocks || []) {
+      const data = await readBlock(extra.readCmd, extra.size, label + ' (backup ' + extra.key + ')', true);
+      if (!data) {
+        plog(label + ': backup read of ' + extra.key + ' failed; aborting write. No write sent.');
+        return false;
+      }
+      blocks[extra.key] = data;
+    }
+    const backup = await scopedBackup(label, blocks);
     if (!backup || (backupKey && !backup.blocks[backupKey])) {
       plog(label + ': auto-backup incomplete (missing ' + (backupKey || 'profile') +
         '); aborting write so the promised backup exists. No write sent.');
       return false;
     }
-    // Re-read after backup (backup reads may have taken time; state must be fresh).
-    const before2 = await readBlock(readCmd, size, label + ' (pre-write re-read)', true);
-    if (!before2 || !before2.every((v, i) => v === before[i])) {
-      plog(label + ': keyboard state changed during backup; aborting write. Re-apply to retry.');
-      return false;
-    }
+    if (onBackup) onBackup(blocks);
   }
   const writeSize = after.length;
   const writeChunks = P.planTransportBlockWrite(cmd, after, transportKind());
@@ -313,7 +356,6 @@ async function gatedTableWriteInner({ cmd, readCmd, label, buildAfter, compare, 
     }
   }
   plog(label + ': all chunk echoes MATCH.');
-  await sleep(300);
   const rb = await readBlock(readCmd, writeSize, label + ' (read-back)', true);
   if (!rb) { setGate(false, label + ' read-back failed.'); return false; }
   const cmp = compare(after, rb);
@@ -360,6 +402,36 @@ function setConn(state, title, sub) {
   $('connStatus').className = 'conn ' + state;
   $('connTitle').textContent = title;
   $('connSub').textContent = sub || '';
+}
+
+// F75 dongle battery (read-only FF60 status, verified 2026-12-25):
+// query on connect (retry once for link wake), show in sidebar.
+async function queryF75DongleBattery(dev) {
+  if (!dev) return;
+  let waiter = null;
+  const handler = (e) => {
+    const b = new Uint8Array(e.data.buffer, e.data.byteOffset, e.data.byteLength);
+    const parsed = AD.parseStatus(b);
+    if (parsed.ok && waiter) { const r = waiter; waiter = null; r(parsed); }
+  };
+  dev.addEventListener('inputreport', handler);
+  try {
+    if (!dev.opened) await dev.open();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const reply = new Promise((resolve) => { waiter = resolve;
+        setTimeout(() => { if (waiter === resolve) { waiter = null; resolve(null); } }, 1500); });
+      await dev.sendReport(0, AD.statusRequest());
+      const parsed = await reply;
+      if (parsed && parsed.battery != null) {
+        dongleBattery = parsed.battery; f75DongleProbeOk = true;
+        if (f75Dongle && f75Device === dev)
+          setConn('ok', 'Connected', 'Aula F75 Max · 2.4GHz dongle · Battery ' + parsed.battery + '%');
+        plog('F75 dongle battery ' + parsed.battery + '%');
+        return;
+      }
+    }
+  } catch (e) { plog('F75 dongle battery query failed: ' + e.message); }
+  finally { dev.removeEventListener('inputreport', handler); }
 }
 
 // ---------- connection ----------
@@ -417,22 +489,33 @@ async function adoptDevices(devices) {
   // Its FF68 collection is the SCREEN channel — never send AK820 AA
   // frames to it (that is why his first discovery reads timed out).
   if (registryMatch.known && registryMatch.profile.id === 'aula-f75-max') {
-    const cmd = devices.find((d) => d.vendorId === 0x0c45 && d.productId === 0x800a && hasCollection(d, 0xff13));
-    const scr = devices.find((d) => d.vendorId === 0x0c45 && d.productId === 0x800a && hasCollection(d, 0xff68));
+    const dongleMatch = registryMatch.transportKind === 'dongle';
+    const cmd = dongleMatch
+      ? devices.find((d) => d.vendorId === 0x05ac && d.productId === 0x024f && hasCollection(d, 0xff60))
+      : devices.find((d) => d.vendorId === 0x0c45 && d.productId === 0x800a && hasCollection(d, 0xff13));
+    const scr = dongleMatch ? null
+      : devices.find((d) => d.vendorId === 0x0c45 && d.productId === 0x800a && hasCollection(d, 0xff68));
+    f75Dongle = dongleMatch; f75DongleProbeOk = false; f75DongleLightingVariant = null; f75DongleMacroOk = false;
+    f75CmdDevice = dongleMatch
+      ? (devices.find((d) => d.vendorId === 0x05ac && d.productId === 0x024f && hasCollection(d, 0xff59)) || null) : null;
+    if (f75CmdDevice && !f75CmdDevice.opened) await f75CmdDevice.open();
     f75Device = cmd || null;
     if (f75Device && !f75Device.opened) await f75Device.open();
     if (scr) { screenDevice = scr; if (!screenDevice.opened) await screenDevice.open(); }
     cmdDevice = null; linkKind = 'aula-f75-max'; connectedAt = Date.now();
     applyProfileMatch(registryMatch, scr || cmd || devices[0]);
-    setConn('ok', 'Connected', 'Aula F75 Max · USB cable');
-    $('deviceMeta').textContent = 'Aula F75 Max recognised automatically (0C45:800A). Features verified (Win lock: Fn+Win on keyboard): ' +
+    setConn('ok', 'Connected', dongleMatch ? 'Aula F75 Max · 2.4GHz dongle' : 'Aula F75 Max · USB cable');
+    $('deviceMeta').textContent = dongleMatch
+      ? 'Aula F75 Max dongle recognised automatically (05AC:024F). Lighting, per-key and remap work over the dongle (verified). Macros over dongle are experimental (Developer-mode probe in Device tab). Screen/system/clock stay USB-C.'
+      : 'Aula F75 Max recognised automatically (0C45:800A). Features verified (Win lock: Fn+Win on keyboard): ' +
       (cmd ? 'FF13 command channel granted.'
            : 'FF13 command channel not granted yet — reconnect and pick the F75 Max entry; FF68 alone is only its screen channel.');
-    plog('Connected: Aula F75 Max 0C45:800A (auto-detected). FF13 command=' +
+    plog('Connected: Aula F75 Max ' + (dongleMatch ? '05AC:024F dongle FF60=' + (cmd?'granted':'NOT granted') + ', FF59=' + (f75CmdDevice?'granted':'not granted') : '0C45:800A (auto-detected). FF13 command=') +
       (cmd ? 'granted' : 'NOT granted') + ', FF68 screen=' + (scr ? 'granted' : 'not granted') +
       '. Collections: ' + JSON.stringify(devices.filter((d) => d.productId === 0x800a).map(describe)));
     $('deviceOut').textContent = R.discoveryReport(devices.filter((d) => d.productId === 0x800a));
     loadF75Lighting(); loadF75All(); switchTab('lighting');
+    if (dongleMatch) queryF75DongleBattery(cmd);
     refreshButtons();
     return true;
   }
@@ -519,6 +602,8 @@ $('connectBtn').addEventListener('click', async () => {
       { vendorId: 0x0c45, productId: 0xfefc, usagePage: 0xff80, usage: 0x0001 },
       { vendorId: 0x0c45, productId: 0x800a, usagePage: 0xff13 },
       { vendorId: 0x0c45, productId: 0x800a, usagePage: 0xff68, usage: 0x0061 },
+      { vendorId: 0x05ac, productId: 0x024f, usagePage: 0xff60, usage: 0x0061 },
+      { vendorId: 0x05ac, productId: 0x024f, usagePage: 0xff59, usage: 0x0061 },
       { vendorId: 0x0c45, productId: 0xfefc },
       ...P.DONGLE_CANDIDATES.map((c) => ({ vendorId: c.vendorId, productId: c.productId, usagePage: 0xff68, usage: 0x0061 })),
     ];
@@ -530,10 +615,10 @@ $('connectBtn').addEventListener('click', async () => {
   } catch (e) { plog('Connect failed/cancelled: ' + e.message); }
 });
 $('disconnectBtn').addEventListener('click', async () => {
-  for (const d of [cmdDevice, screenDevice, dongleDevice, f75Device]) {
+  for (const d of [cmdDevice, screenDevice, dongleDevice, f75Device, f75CmdDevice]) {
     if (d && d.opened) { try { await d.close(); } catch { /* already closed */ } }
   }
-  cmdDevice = screenDevice = dongleDevice = f75Device = null; lightingLoaded = false; linkKind = null; deviceInfo = null; applyProfileMatch(null); dongleReadsOk = false; dongleBattery = null;
+  cmdDevice = screenDevice = dongleDevice = f75Device = f75CmdDevice = null; f75Dongle = false; f75DongleProbeOk = false; f75DongleLightingVariant = null; f75DongleMacroOk = false; lightingLoaded = false; linkKind = null; deviceInfo = null; applyProfileMatch(null); dongleReadsOk = false; dongleBattery = null;
   setConn('disconnected', 'Not connected', 'Plug in USB-C or the 2.4GHz dongle');
   $('deviceMeta').textContent = 'Disconnected.';
   plog('Disconnected.');
@@ -560,7 +645,7 @@ if (navigator.hid) {
     if (!$('autoReconnect').checked) return;
     try {
       const devices = await navigator.hid.getDevices();
-      if (devices.some((d) => hasCollection(d, 0xff68) || hasCollection(d, 0xff80) || hasCollection(d, 0xff13))) await adoptDevices(devices);
+      if (devices.some((d) => hasCollection(d, 0xff68) || hasCollection(d, 0xff80) || hasCollection(d, 0xff13) || hasCollection(d, 0xff60))) await adoptDevices(devices);
     } catch (e) { plog('Auto-reconnect check failed: ' + e.message); }
   });
 }
@@ -577,18 +662,27 @@ function refreshButtons() {
     : !writeGateOpen ? 'Write gate closed — reconnect and re-read first'
     : writeBusy ? 'A write is in progress' : '';
   $('dongleReads').disabled = !dongle;
-  const f75Btn = $('f75Probe'); if (f75Btn) f75Btn.disabled = !f75Device;
-  const f75w = !!f75Device && !writeBusy;
+  const f75Btn = $('f75Probe'); if (f75Btn) f75Btn.disabled = !f75Device || f75Dongle;
+  const f75dBtn = $('f75DongleProbe'); if (f75dBtn) f75dBtn.disabled = !f75Device || !f75Dongle;
+  const f75lBtn = $('f75DongleLightingProbe'); if (f75lBtn) f75lBtn.disabled = !f75Device || !f75Dongle || writeBusy;
+  const f75pkBtn = $('f75DonglePerKeyProbe'); if (f75pkBtn) f75pkBtn.disabled = !f75Device || !f75Dongle || writeBusy;
+  const f75rmBtn = $('f75DongleRemapProbe'); if (f75rmBtn) f75rmBtn.disabled = !f75Device || !f75Dongle || writeBusy;
+  const f75mcBtn = $('f75DongleMacroProbe'); if (f75mcBtn) f75mcBtn.disabled = !f75Device || !f75Dongle || writeBusy;
+  const f75w = !!f75Device && !writeBusy && !f75Dongle; // wired F75 writes
+  // v3.8.0: dongle per-key/remap hardware-verified — Apply enabled
+  // on connect, no probe (like dongle lighting since v3.6.0).
+  const f75DonglePerKey = !!f75Device && !writeBusy && f75Dongle;
+  const f75DongleRemap = !!f75Device && !writeBusy && f75Dongle;
 
   if (f75Device) { $('syncClock').disabled=!f75w; $('uploadScreen').disabled=!(screenDevice&&$('screenAck').checked&&screenDecoded&&!writeBusy);
     $('uploadCalibration').disabled=!(screenDevice&&$('screenAck').checked&&!writeBusy);
     $('macroRecordSave').disabled=macroRecording||!recordedEvents().length; $('macroAdd').disabled=false; }
   $('applyKeymap').disabled = !((canWrite && slotGateOpen() && keymapState.staged.size) ||
-    (f75w && f75Staged.size));
-  $('restoreKeymap').disabled = !((canWrite && originals[keymapLabel()]) || f75w);
-  $('defaultKeymap').disabled = !((canWrite && slotGateOpen()) || f75w);
+    ((f75w || f75DongleRemap) && f75Staged.size));
+  $('restoreKeymap').disabled = !((canWrite && originals[keymapLabel()]) || f75w || f75DongleRemap);
+  $('defaultKeymap').disabled = !((canWrite && slotGateOpen()) || f75w || f75DongleRemap);
   $('restoreLighting').disabled = !(canWrite && originals['Lighting']);
-  $('applyPerKey').disabled = !((canWrite || (f75Device && !writeBusy)) && perKeyState.loaded);
+  $('applyPerKey').disabled = !((canWrite || f75w || f75DonglePerKey) && perKeyState.loaded);
   $('applyPerKey').title = !c ? 'Connect the keyboard first'
     : !writeGateOpen ? 'Write gate closed — reconnect and re-read first'
     : writeBusy ? 'A write is in progress'
@@ -611,7 +705,7 @@ function refreshButtons() {
   $('probeRestore').disabled = !(canWrite && probeActive);
   $('probeCopy').disabled = !(probeState && (probeState.candidates.length || probeState.arrivals.length));
   $('macroRead').disabled = !(c || f75Device);
-  $('macroApply').disabled = !(canWrite && macroState.loaded) && !f75w;
+  $('macroApply').disabled = !(canWrite && macroState.loaded) && !f75w && !(f75Device && f75Dongle && f75DongleMacroOk && !writeBusy);
   $('macroRestore').disabled = !(canWrite && originals['Macros']);
   // Normal mode Save writes straight to the keyboard, so it needs a
   // writable connection; Developer mode stages for the raw Write button.
@@ -641,11 +735,11 @@ function refreshButtons() {
   $('stageDefault').disabled = !(keymapState.selected || (f75Device && f75Sel));
   // One-click picker: locked while a write runs, with nothing selected,
   // or on a protected key (Knob/Fn can never be reassigned).
+  const f75Pickable = f75Device && f75Sel && f75Sel !== 'fn';
   $('assignSel').disabled = writeBusy ||
-    !(keymapState.selected && !keymapState.selected.protected) && !(f75Device && f75Sel && f75Sel !== 'fn');
+    !(keymapState.selected && !keymapState.selected.protected) && !f75Pickable;
   $('pickerApply').disabled = writeBusy || pickerChoice == null ||
-    !((keymapState.selected && !keymapState.selected.protected) ||
-      (f75Device && f75Sel && f75Sel !== 'fn'));
+    !((keymapState.selected && !keymapState.selected.protected) || f75Pickable);
   $('uploadScreen').disabled = !(!isDongle() && screenDevice && $('screenAck').checked && screenDecoded);
   $('uploadCalibration').disabled = !(!isDongle() && screenDevice && $('screenAck').checked);
   $('clearScreenFile').disabled = !screenDecoded;
@@ -1364,6 +1458,7 @@ async function applyEffectChanges(changes, label, opts = {}) {
   return gatedTableWrite({
     cmd: 0x23, readCmd: 0x13, label: 'Lighting',
     skipBackup: !!opts.skipBackup, softReadback: !!opts.softReadback, skipConfirm: !!opts.skipConfirm,
+    knownBefore: opts.knownBefore || null,
     buildAfter: (before) => P.buildEffectBytes(before, changes),
     compare: (w, r) => P.compareEffectReadback(w, r),
     summarise: (before, after) => 'Before: ' + effectSummary(before) + '\nAfter:  ' + effectSummary(after) +
@@ -1380,9 +1475,21 @@ async function applyF75Lighting(){
     brightness:Math.max(0,Math.min(5,Number($('brightness').value))),speed:Math.max(1,Math.min(5,Number($('speed').value))),direction:Number($('direction').value)};
   const rgb=[1,3,5].map(i=>parseInt(c.slice(i,i+2),16));
   plog('=== F75 MAX LIGHTING APPLY '+JSON.stringify(state)+' ===');
-  try{ if(!f75Device.opened) await f75Device.open();
+  try{ if(f75Dongle){
+      const variant = AD.lightingVariant(AD.VERIFIED_LIGHTING_VARIANT);
+      const dev = variant.channel === 'ff59' ? f75CmdDevice : f75Device;
+      if(!dev) throw new Error('dongle lighting variant ' + variant.id + ' needs the ' + variant.channel.toUpperCase() + ' channel — reconnect and pick 2.4G Dongle');
+      if(!dev.opened) await dev.open();
+      plog('F75 dongle lighting via verified variant ' + variant.id + ' (hardware-verified 2026-12-25)');
+      for(const f of variant.frames({...state,rgb})){
+        await dev.sendReport(0,f.bytes);
+        plog('F75 dongle -> '+f.label+' ['+bytesHex(f.bytes)+']');
+        if(f.delayAfter) await sleep(f.delayAfter); }
+    } else {
+    const dev = f75Device;
+    if(!dev.opened) await dev.open();
     for(const f of A.lightingFrames({...state,rgb})){
-      await f75Device.sendFeatureReport(0,f.bytes);
+      await dev.sendFeatureReport(0,f.bytes);
       plog('F75 -> '+f.label+' ['+bytesHex(f.bytes.slice(0,16))+' ...]');
       await sleep(A.STEP_DELAY_MS);
       if(f.expectAckFor!==null){ const reply=await f75Device.receiveFeatureReport(0);
@@ -1390,7 +1497,7 @@ async function applyF75Lighting(){
         const ack=A.parseAck(bytes,f.expectAckFor);
         plog('F75 <- ACK '+bytesHex(bytes.slice(0,16))+' ... '+(ack.ok?'OK':'FAILED: '+ack.reason));
         if(!ack.ok) throw new Error('ACK failed at '+f.label); }
-      await sleep(A.STEP_DELAY_MS); }
+      await sleep(A.STEP_DELAY_MS); } }
     localStorage.setItem('f75.lighting',JSON.stringify(state));
     $('lightingStatus').textContent='✅ Lighting applied.';
     plog('=== F75 MAX LIGHTING OK ===');
@@ -1614,7 +1721,7 @@ $('applyPreset').addEventListener('click', async () => {
   const name = loadSelectedPreset();
   if (!name) return;
   if (isF75()) {
-    const ok = await runF75(A.perKeyFrames(f75Paint, 5), 'PER-KEY', 'perKeyStatus');
+    const ok = await applyF75PerKey();
     if (ok) $('perKeyStatus').textContent = '✅ Preset "' + name + '" set on keyboard.';
     return;
   }
@@ -1718,19 +1825,23 @@ async function applyPerKeyCanvas(skipConfirm) {
   if (!cmdDevice) { $('perKeyStatus').textContent = 'Connect the keyboard first, then Apply.'; return false; }
   if (!writeGateOpen) { $('perKeyStatus').textContent = 'Write gate closed — reconnect and re-read first, then Apply.'; return false; }
   const table = P.buildColorTable(perKeyState.colors);
+  let effectBefore = null;
   const done = await gatedTableWrite({
     cmd: 0x24, readCmd: 0x14, label: 'Per-key colours', skipConfirm: !!skipConfirm,
+    // Scoped backup also captures effect (mode switch follows);
+    // that single read is reused below instead of re-reading.
+    backupExtraBlocks: [{ key: 'effect', readCmd: 0x13, size: 16 }],
+    onBackup: (blocks) => { effectBefore = blocks.effect || null; },
     buildAfter: () => table,
     compare: P.compareTableReadback,
     summarise: (b, a, d) => 'Write per-key colour table (' + d.length + ' slots change), then switch effect to per-key mode (written 128, reads back 20 on this firmware).',
   });
   if (done) {
-    // Backup already taken for the colour table (it includes the effect
-    // block); a second full backup here doubled apply time. Soft
+    // Scoped backup already taken (colour table + effect block). Soft
     // read-back: firmware normalises mode 128 -> 20 (2026-12-23), and
     // any remaining difference must not brick Apply.
     const eff = await applyEffectChanges({ mode: 0x80 }, 'Per-key mode',
-      { skipBackup: true, softReadback: true, skipConfirm: true }); // composite: never a second OK
+      { skipBackup: true, softReadback: true, skipConfirm: true, knownBefore: effectBefore }); // composite: never a second OK
     $('perKeyStatus').textContent = eff
       ? 'Per-key colours applied, verified, and switched to per-key mode.'
       : 'Colours stored and verified, but effect mode switch was not verified — see log. Apply again to retry the switch.';
@@ -1741,7 +1852,7 @@ async function applyPerKeyCanvas(skipConfirm) {
   return false;
 }
 $('applyPerKey').addEventListener('click', async () => {
-  if (isF75()) { await runF75(A.perKeyFrames(f75Paint, 5), 'PER-KEY', 'perKeyStatus'); return; }
+  if (isF75()) { await applyF75PerKey(); return; }
   await applyPerKeyCanvas(true);
 });
 $('restorePerKey').addEventListener('click', async () => {
@@ -2271,6 +2382,243 @@ $('f75Probe').addEventListener('click', async () => {
   }
 });
 
+// ---------- Aula F75 Max dongle probe (Developer mode, read-only) ----------
+// FF60 status query 20 01 + checksum; reply 20 01 00 <battery%>.
+$('f75DongleProbe').addEventListener('click', async () => {
+  if (!f75Device || !f75Dongle) { plog('F75 dongle probe: dongle FF60 channel not granted — reconnect and pick 2.4G Dongle.'); return; }
+  if (!window.confirm('Run the F75 Max dongle probe v2?\n\nSends read-only status query variants (FF60 32B x3 with link-wake retries, then FF59 64B padded). No configuration is written. Keyboard must be awake in 2.4G mode, cable unplugged.')) return;
+  plog('=== F75 MAX DONGLE PROBE START v2 ===');
+  plog('Target FF60: ' + JSON.stringify(describe(f75Device)) + ' FF59=' + (f75CmdDevice ? JSON.stringify(describe(f75CmdDevice)) : 'not granted'));
+  for (const [name, dev] of [['FF60', f75Device], ['FF59', f75CmdDevice]]) {
+    if (!dev) continue;
+    for (const c of dev.collections || []) {
+      const sizes = (reports) => (reports || []).map((r) => 'id=' + r.reportId + ' items=' +
+        (r.items || []).map((i) => (i.reportSize || 0) + 'x' + (i.reportCount || 0)).join(',')).join(' | ') || 'none';
+      plog('  ' + name + ' collection ' + hex(c.usagePage) + ':' + hex(c.usage) +
+        ' in[' + sizes(c.inputReports) + '] out[' + sizes(c.outputReports) + '] feat[' + sizes(c.featureReports) + ']');
+    }
+  }
+  let waiter = null; let inputCount = 0;
+  const mkHandler = (name) => (e) => {
+    const b = new Uint8Array(e.data.buffer, e.data.byteOffset, e.data.byteLength);
+    inputCount++;
+    plog('F75 dongle <- ' + name + ' input reportId=' + e.reportId + ' bytes=' + b.length + ' ' + bytesHex(b));
+    if (waiter && AD.parseStatus(b).ok) { const r = waiter; waiter = null; r(Uint8Array.from(b)); }
+  };
+  const h60 = mkHandler('FF60'); const h59 = mkHandler('FF59');
+  f75Device.addEventListener('inputreport', h60);
+  if (f75CmdDevice) f75CmdDevice.addEventListener('inputreport', h59);
+  try {
+    if (!f75Device.opened) await f75Device.open();
+    if (f75CmdDevice && !f75CmdDevice.opened) await f75CmdDevice.open();
+    for (const variant of AD.PROBE_VARIANTS) {
+      const dev = variant.channel === 'ff59' ? f75CmdDevice : f75Device;
+      if (!dev) { plog('F75 DONGLE PROBE [' + variant.id + '] skipped: FF59 not granted'); continue; }
+      const reply = new Promise((resolve) => { waiter = resolve;
+        setTimeout(() => { if (waiter === resolve) { waiter = null; resolve(null); } }, 2500); });
+      const req = variant.build();
+      plog('F75 DONGLE PROBE [' + variant.id + '] ' + variant.label + ' SENDING ' + req.length + 'B ' + bytesHex(req));
+      try { await dev.sendReport(0, req); }
+      catch (e) { plog('F75 DONGLE PROBE [' + variant.id + '] send failed: ' + e.message + ' (next variant)'); waiter = null; continue; }
+      const data = await reply;
+      if (data) {
+        const parsed = AD.parseStatus(data); f75DongleProbeOk = true;
+        plog('=== F75 MAX DONGLE PROBE OK variant=' + variant.id + ' battery ' + (parsed.battery ?? '?') + '% ===');
+        $('deviceMeta').textContent = 'Aula F75 Max dongle probe OK (' + variant.id + ')' + (parsed.battery ? ' · Battery ' + parsed.battery + '%' : '') + '. Link proven; lighting Apply over dongle is verified and enabled.';
+        return;
+      }
+      plog('F75 DONGLE PROBE [' + variant.id + '] no valid 20 01 reply within 2.5s (inputs so far: ' + inputCount + ')');
+    }
+    plog('=== F75 MAX DONGLE PROBE FAILED: no variant replied (inputs: ' + inputCount + '). Keyboard awake in 2.4G mode? Cable unplugged? Press a key to wake, retry once. Send this log ===');
+    $('deviceMeta').textContent = 'Dongle probe got no reply. Wake keyboard in 2.4G (press a key), cable unplugged, retry; send the log either way.';
+  } catch (e) { plog('F75 dongle probe error: ' + e.message + ' — send this log.'); }
+  finally {
+    f75Device.removeEventListener('inputreport', h60);
+    if (f75CmdDevice) f75CmdDevice.removeEventListener('inputreport', h59);
+    refreshButtons();
+  }
+});
+
+// ---------- Aula F75 Max dongle LIGHTING probe (Developer mode) ----------
+// v3.7.0 sent wired 04 13 frames over FF59: no change (status probe
+// OK, battery 79%). Documented receiver lighting is 32B commit 0F +
+// LED 05 reports (Chrispsz/VitalyArt). Each variant sends a distinct
+// static colour. Variant A verified 2026-12-25; probe kept dev-only
+// for re-checking a unit — normal Apply no longer depends on it.
+$('f75DongleLightingProbe').addEventListener('click', async () => {
+  if (!f75Device || !f75Dongle) { plog('F75 dongle lighting probe: dongle FF60 channel not granted — reconnect and pick 2.4G Dongle.'); return; }
+  if (writeBusy) return;
+  if (!window.confirm('Run the F75 Max dongle lighting probe?\n\nSends documented receiver lighting variants one by one, each a different static colour (RED, GREEN, BLUE, MAGENTA), and asks after each whether the keyboard turned that colour. Keyboard must be awake in 2.4G mode, cable unplugged.')) return;
+  writeBusy = true; refreshButtons();
+  plog('=== F75 MAX DONGLE LIGHTING PROBE START v3.8.0 ===');
+  plog('Status probe this session: ' + (f75DongleProbeOk ? 'OK' : 'not run/failed') + ' · FF60 granted, FF59=' + (f75CmdDevice ? 'granted' : 'NOT granted'));
+  let inputCount = 0;
+  const mkHandler = (name) => (e) => {
+    const b = new Uint8Array(e.data.buffer, e.data.byteOffset, e.data.byteLength);
+    inputCount++;
+    plog('F75 dongle <- ' + name + ' input reportId=' + e.reportId + ' bytes=' + b.length + ' ' + bytesHex(b));
+  };
+  const h60 = mkHandler('FF60'); const h59 = mkHandler('FF59');
+  f75Device.addEventListener('inputreport', h60);
+  if (f75CmdDevice) f75CmdDevice.addEventListener('inputreport', h59);
+  try {
+    if (!f75Device.opened) await f75Device.open();
+    if (f75CmdDevice && !f75CmdDevice.opened) await f75CmdDevice.open();
+    for (const variant of AD.LIGHTING_VARIANTS) {
+      const dev = variant.channel === 'ff59' ? f75CmdDevice : f75Device;
+      if (!dev) { plog('F75 DONGLE LIGHTING [' + variant.id + '] skipped: FF59 not granted'); continue; }
+      const state = { mode: 1, rgb: variant.rgb, rainbow: false, brightness: 5, speed: 3, direction: 0 };
+      plog('F75 DONGLE LIGHTING [' + variant.id + '] ' + variant.label + ' -> static ' + variant.colorName);
+      try {
+        for (const f of variant.frames(state)) {
+          plog('F75 DONGLE LIGHTING [' + variant.id + '] SENDING ' + f.label + ' ' + f.bytes.length + 'B ' + bytesHex(f.bytes));
+          await dev.sendReport(0, f.bytes);
+          if (f.delayAfter) await sleep(f.delayAfter);
+        }
+      } catch (e) {
+        plog('F75 DONGLE LIGHTING [' + variant.id + '] send failed: ' + e.message + ' (next variant)');
+        continue;
+      }
+      await sleep(800);
+      const worked = window.confirm('Variant ' + variant.id + ' sent static ' + variant.colorName + '.\n\nDid the keyboard lighting turn ' + variant.colorName + '?');
+      plog('F75 DONGLE LIGHTING [' + variant.id + '] user reports ' + (worked ? 'WORKED (' + variant.colorName + ')' : 'no change') + ' (inputs so far: ' + inputCount + ')');
+      if (worked) {
+        f75DongleLightingVariant = variant.id;
+        plog('=== F75 MAX DONGLE LIGHTING OK variant=' + variant.id + ' ===');
+        $('deviceMeta').textContent = 'Aula F75 Max dongle lighting verified (' + variant.id + '). Lighting Apply over dongle is enabled.';
+        $('lightingStatus').textContent = '✅ Dongle lighting verified (' + variant.id + ').';
+        return;
+      }
+    }
+    plog('=== F75 MAX DONGLE LIGHTING FAILED: no variant visibly worked (inputs: ' + inputCount + '). Keyboard awake in 2.4G mode? Cable unplugged? Press a key to wake, retry once. Send this log ===');
+    $('deviceMeta').textContent = 'Dongle lighting probe: no variant worked. Wake keyboard in 2.4G, cable unplugged, retry; send the log either way.';
+  } catch (e) { plog('F75 dongle lighting probe error: ' + e.message + ' — send this log.'); }
+  finally {
+    f75Device.removeEventListener('inputreport', h60);
+    if (f75CmdDevice) f75CmdDevice.removeEventListener('inputreport', h59);
+    writeBusy = false; refreshButtons();
+  }
+});
+
+
+// ---------- Aula F75 Max dongle PER-KEY probe (Developer mode) ----------
+// v3.7.0 probe, VERIFIED on Tanvir unit 2026-12-25 (WASD red):
+// dongle per-key Apply is permanent since v3.8.0, no probe needed.
+// Probe kept to re-check a unit: LED mode 0x80 + 0x14 chunks of the
+// 576B persistent table, ACK-echo confirmed, ONLY W/A/S/D red.
+$('f75DonglePerKeyProbe').addEventListener('click', async () => {
+  if (!f75Device || !f75Dongle) { plog('F75 dongle per-key probe: dongle FF60 channel not granted — reconnect and pick 2.4G Dongle.'); return; }
+  if (writeBusy) return;
+  if (!window.confirm('Run the F75 Max dongle per-key probe?\n\nRe-check only — dongle per-key Apply is already verified and needs no probe. Sends receiver per-key frames (mode 0x80 + 0x14 table chunks, ACK-confirmed) painting ONLY W, A, S, D RED — every other key goes black/off and the current per-key table is overwritten. Keyboard must be awake in 2.4G mode, cable unplugged.')) return;
+  writeBusy = true; refreshButtons();
+  plog('=== F75 MAX DONGLE PER-KEY PROBE START v3.8.0 (WASD red, re-check) ===');
+  try {
+    const paint = {};
+    for (const name of ['w','a','s','d']) paint[A.LEDS[name]] = [255,0,0];
+    await sendF75DongleGroup(AD.perKeyReports(A.colorTablePersistent(paint), 5), 'PER-KEY PROBE', true);
+    await sleep(800);
+    const worked = window.confirm('Per-key probe sent (all chunks ACKed).\n\nDid ONLY the W, A, S and D keys turn RED (rest black/off)?');
+    plog('F75 DONGLE PER-KEY PROBE user reports ' + (worked ? 'WORKED (WASD red)' : 'no/incorrect change — send this log'));
+    $('perKeyStatus').textContent = worked
+      ? '✅ Dongle per-key re-check OK (WASD red).'
+      : '❌ Dongle per-key re-check not confirmed — send the log.';
+  } catch (e) {
+    plog('F75 dongle per-key probe error: ' + e.message + ' — keyboard awake in 2.4G? Cable unplugged? Send this log.');
+    $('perKeyStatus').textContent = '❌ Dongle per-key probe failed — see log.';
+  } finally { writeBusy = false; refreshButtons(); }
+});
+
+// ---------- Aula F75 Max dongle REMAP probe (Developer mode) ----------
+// v3.7.0 probe, VERIFIED on Tanvir unit 2026-12-25 (Caps->Ctrl):
+// dongle remap Apply is permanent since v3.8.0, no probe needed.
+// Probe kept to re-check a unit: temporarily maps Caps -> Left Ctrl
+// on top of the saved base layer, functional confirm, then ALWAYS
+// restores the saved base layer.
+$('f75DongleRemapProbe').addEventListener('click', async () => {
+  if (!f75Device || !f75Dongle) { plog('F75 dongle remap probe: dongle FF60 channel not granted — reconnect and pick 2.4G Dongle.'); return; }
+  if (writeBusy) return;
+  if (!window.confirm('Run the F75 Max dongle remap probe?\n\nRe-check only — dongle remap Apply is already verified and needs no probe. Sends receiver keymap frames (0x10 base-layer chunks, ACK-confirmed) temporarily mapping Caps → Left Ctrl (your other saved remaps stay). You will then test Caps, answer, and the app automatically restores your saved base layer. Keyboard must be awake in 2.4G mode, cable unplugged.')) return;
+  writeBusy = true; refreshButtons();
+  plog('=== F75 MAX DONGLE REMAP PROBE START v3.8.0 (Caps->Ctrl, auto-restore, re-check) ===');
+  const savedBase = f75State().base;
+  let worked = false; let sent = false;
+  try {
+    const probeBase = { ...savedBase, caps: { kind: 'key', key: 'lctrl' } };
+    await sendF75DongleGroup(AD.keymapLayerReports('base', A.layerTable(probeBase)), 'REMAP PROBE', true);
+    sent = true;
+    await sleep(500);
+    worked = window.confirm('Remap probe sent (all chunks ACKed): Caps should now act as Left Ctrl.\n\nTEST NOW before answering: press Caps and watch the Caps Lock light/indicator — if it does NOT toggle, Caps is acting as Ctrl (worked). Press Caps again to be sure.\n\nDid Caps act as Ctrl (Caps Lock did not toggle)?\n\nEither way, your saved base layer is restored right after you answer.');
+    plog('F75 DONGLE REMAP PROBE user reports ' + (worked ? 'WORKED (Caps acted as Ctrl)' : 'Caps still toggled / no change'));
+  } catch (e) {
+    plog('F75 dongle remap probe send error: ' + e.message + ' — attempting restore anyway.');
+  }
+  try {
+    await sendF75DongleGroup(AD.keymapLayerReports('base', A.layerTable(savedBase)), 'REMAP PROBE RESTORE', true);
+    plog('F75 DONGLE REMAP PROBE restore ACKed — saved base layer is back (Caps normal again).');
+    $('remapStatus').textContent = (sent && worked)
+      ? '✅ Dongle remap re-check OK and Caps restored.'
+      : '❌ Dongle remap re-check not confirmed (Caps restored) — send the log.';
+  } catch (e) {
+    plog('F75 DONGLE REMAP PROBE RESTORE FAILED: ' + e.message + ' — Caps may still act as Ctrl. Apply any remap (or Restore original) over the dongle to rewrite the base layer, or plug in USB-C and apply there.');
+    $('remapStatus').textContent = '⚠ Probe restore failed — Caps may still be Ctrl. See log; remap Apply rewrites it.';
+  } finally { writeBusy = false; refreshButtons(); }
+});
+
+// ---------- Aula F75 Max dongle MACRO probe (Developer mode) ----------
+// v3.8.0: macros receiver frame documented (VitalyArt cmd 0x09
+// chunks, ACK-echo confirmed) but NOT yet hardware-verified, so
+// normal dongle macro writes stay gated behind this probe. Writes
+// a test macro (Caps tap) into the first empty slot, binds it to
+// End on top of the saved base layer, functional confirm (End
+// toggles Caps Lock light), then ALWAYS restores the saved macro
+// library + base layer. Only a Yes unlocks dongle macro writes
+// this session.
+$('f75DongleMacroProbe').addEventListener('click', async () => {
+  if (!f75Device || !f75Dongle) { plog('F75 dongle macro probe: dongle FF60 channel not granted — reconnect and pick 2.4G Dongle.'); return; }
+  if (writeBusy) return;
+  const state = f75State();
+  const slot = Array.from({ length: 100 }, (_, i) => i)
+    .find((i) => !(state.macros[i] && state.macros[i].events && state.macros[i].events.length));
+  if (slot === undefined) { plog('F75 dongle macro probe: no empty macro slot for the test macro — delete one first.'); return; }
+  if (!window.confirm('Run the F75 Max dongle macro probe?\n\nDongle macros are experimental. Sends the documented receiver macro frames (0x09 chunks, ACK-confirmed): a test macro (Caps tap) in empty slot ' + slot + ', temporarily bound to the End key (your saved remaps/macros stay). You will press End, answer, and the app automatically restores your saved macros + base layer. Keyboard must be awake in 2.4G mode, cable unplugged.\n\nOnly a Yes unlocks normal dongle macro writes this session.')) return;
+  writeBusy = true; refreshButtons();
+  plog('=== F75 MAX DONGLE MACRO PROBE START v3.8.0 (slot ' + slot + ' Caps-tap on End, auto-restore) ===');
+  const savedBase = state.base;
+  let worked = false; let sent = false;
+  try {
+    const probeMacros = state.macros.slice();
+    while (probeMacros.length <= slot) probeMacros.push({ name: 'Macro ' + probeMacros.length, events: [] });
+    probeMacros[slot] = { name: 'Probe', events: [
+      { key: 'caps', down: true, delay: 40 }, { key: 'caps', down: false, delay: 40 }] };
+    await sendF75DongleGroup(AD.macroReports(A.macroLibraryBytes(probeMacros)), 'MACRO PROBE', true);
+    const probeBase = { ...savedBase, end: { kind: 'macro', macro: slot } };
+    await sendF75DongleGroup(AD.keymapLayerReports('base', A.layerTable(probeBase)), 'MACRO PROBE BIND', true);
+    sent = true;
+    await sleep(500);
+    worked = window.confirm('Macro probe sent (all chunks ACKed): End should now play a Caps-tap macro.\n\nTEST NOW before answering: press End and watch the Caps Lock light/indicator — if it TOGGLES, the macro played (worked). Press Caps afterwards to put Caps Lock back how it was.\n\nDid pressing End toggle Caps Lock?\n\nEither way, your saved macros + base layer are restored right after you answer.');
+    plog('F75 DONGLE MACRO PROBE user reports ' + (worked ? 'WORKED (End toggled Caps Lock)' : 'no toggle / no change'));
+  } catch (e) {
+    plog('F75 dongle macro probe send error: ' + e.message + ' — attempting restore anyway.');
+  }
+  try {
+    await sendF75DongleGroup(AD.macroReports(A.macroLibraryBytes(state.macros)), 'MACRO PROBE RESTORE', true);
+    await sendF75DongleGroup(AD.keymapLayerReports('base', A.layerTable(savedBase)), 'MACRO PROBE RESTORE BIND', true);
+    plog('F75 DONGLE MACRO PROBE restore ACKed — saved macros + base layer are back (End normal again).');
+    f75DongleMacroOk = sent && worked;
+    $('macroStatus').textContent = f75DongleMacroOk
+      ? '✅ Dongle macros verified this session and restored — macro save/write now works over the dongle.'
+      : '❌ Dongle macro probe not confirmed (restored) — macro writes stay USB-C. Send the log.';
+    if (f75DongleMacroOk) $('deviceMeta').textContent = 'Aula F75 Max dongle: lighting/per-key/remap verified; macros probe-verified this session. Screen/system/clock stay USB-C.';
+  } catch (e) {
+    // Restore failed: if the probe itself worked, unlock macro
+    // writes so a normal macro write can rewrite the library.
+    f75DongleMacroOk = sent && worked;
+    plog('F75 DONGLE MACRO PROBE RESTORE FAILED: ' + e.message + ' — End may still play the test macro. ' +
+      (f75DongleMacroOk ? 'Dongle macro writes are unlocked: write macros / apply a remap to rewrite, or plug in USB-C and apply there.' : 'Plug in USB-C and apply your macros/remaps there to restore End.'));
+    $('macroStatus').textContent = '⚠ Probe restore failed — End may still play the test macro. See log; USB-C apply restores it.';
+  } finally { writeBusy = false; refreshButtons(); }
+});
+
 // ---------- macros (v2.5: 3-step flow) ----------
 // Normal mode: 1 Record -> 2 Save to keyboard (one action, gated
 // cmd 0x25 write, no confirm) -> 3 Bind to a key. "Your macros" list
@@ -2295,10 +2643,9 @@ function renderMacros() {
         const s = f75State();
         s.macros[m.slot] = { name: 'Macro ' + m.slot, events: [] };
         f75Save(s);
-        const ok = await f75WriteKeymap(null);
-        $('macroStatus').textContent = ok
-          ? '✅ Macro ' + m.slot + ' deleted from keyboard'
-          : '❌ Macro ' + m.slot + ' delete did not complete — see log.';
+        const ok = await f75WriteKeymap('macroStatus',{macros:true});
+        if (ok) $('macroStatus').textContent = '✅ Macro ' + m.slot + ' deleted from keyboard';
+        else if (!(f75Dongle && !f75DongleMacroOk)) $('macroStatus').textContent = '❌ Macro ' + m.slot + ' delete did not complete — see log.';
         renderMacros(); refreshButtons();
       });
       div.appendChild(del); list.appendChild(div);
@@ -2492,9 +2839,9 @@ $('macroAdd').addEventListener('click', async () => {
 });
 $('macroApply').addEventListener('click', async () => {
   if (isF75()) {
-    const ok = await f75WriteKeymap(null);
-    $('macroStatus').textContent = ok ? 'Macros written. Bind a key in the Keys tab.'
-      : 'Macro write did not complete — see log.';
+    const ok = await f75WriteKeymap('macroStatus',{macros:true});
+    if (ok) $('macroStatus').textContent = 'Macros written. Bind a key in the Keys tab.';
+    else if (!(f75Dongle && !f75DongleMacroOk)) $('macroStatus').textContent = 'Macro write did not complete — see log.';
     refreshButtons();
     return;
   }
@@ -2800,7 +3147,69 @@ $('effect').addEventListener('change', () => {
 let f75Sel=null, f75SelLabel='', f75Paint={}, f75Painting=false;
 function f75State(){ try{return JSON.parse(localStorage.getItem('f75.keymap')||'null')||{base:{},fn:{},macros:[]};}catch{return{base:{},fn:{},macros:[]};} }
 function f75Save(s){ localStorage.setItem('f75.keymap',JSON.stringify(s)); }
+// v3.7.0 dongle table writes (VitalyArt writeConfirmed): wake with
+// battery query, then each 32B FF60 report resent up to 4x until an
+// input report echoes its first 3 bytes (300 ms), 35 ms after ACK.
+// Caller owns writeBusy. Throws on unacknowledged report.
+async function sendF75DongleGroup(reports,label,verbose){
+  if(!f75Device||!f75Dongle) throw new Error('F75 dongle FF60 channel not granted');
+  let waiter=null;
+  const mkHandler=(name)=>(e)=>{
+    const b=new Uint8Array(e.data.buffer,e.data.byteOffset,e.data.byteLength);
+    if(verbose||!(waiter&&waiter.header.every((v,i)=>b[i]===v)))
+      plog('F75 dongle <- '+name+' input reportId='+e.reportId+' bytes='+b.length+' '+bytesHex(b));
+    if(waiter&&waiter.header.every((v,i)=>b[i]===v)){ const w=waiter; waiter=null; w.resolve(true); } };
+  const h60=mkHandler('FF60'); const h59=mkHandler('FF59');
+  f75Device.addEventListener('inputreport',h60);
+  if(f75CmdDevice) f75CmdDevice.addEventListener('inputreport',h59);
+  const waitHeader=(header,ms)=>new Promise((resolve)=>{
+    const w={header,resolve}; waiter=w;
+    setTimeout(()=>{ if(waiter===w){ waiter=null; resolve(false); } },ms); });
+  try{
+    if(!f75Device.opened) await f75Device.open();
+    const wake=AD.statusRequest();
+    const wakeWait=waitHeader([0x20,0x01,0x00],AD.ACK_TIMEOUT_MS);
+    await f75Device.sendReport(0,wake);
+    plog('F75 dongle '+label+': wake 20 01 ['+bytesHex(wake)+'] reply '+(await wakeWait?'OK':'none (continuing, as documented)'));
+    for(const r of reports){
+      let confirmed=false;
+      for(let attempt=1;attempt<=AD.ACK_ATTEMPTS&&!confirmed;attempt++){
+        const wait=waitHeader(r.header,AD.ACK_TIMEOUT_MS);
+        if(verbose) plog('F75 dongle '+label+' -> '+r.label+' attempt '+attempt+' ['+bytesHex(r.bytes)+']');
+        await f75Device.sendReport(0,r.bytes);
+        confirmed=await wait;
+        if(!confirmed) plog('F75 dongle '+label+': no ACK echo '+r.header.map((v)=>v.toString(16).padStart(2,'0')).join(' ')+' for '+r.label+' (attempt '+attempt+'/'+AD.ACK_ATTEMPTS+')');
+      }
+      if(!confirmed) throw new Error('no ACK for '+r.label+' after '+AD.ACK_ATTEMPTS+' attempts');
+      plog('F75 dongle '+label+': ACK '+r.label);
+      await sleep(AD.CONFIRM_DELAY_MS);
+    }
+  } finally {
+    f75Device.removeEventListener('inputreport',h60);
+    if(f75CmdDevice) f75CmdDevice.removeEventListener('inputreport',h59);
+  } }
+// v3.8.0: only dongle macros remain experimental/probe-gated
+// (lighting/per-key/remap hardware-verified, Apply permanent).
+function f75DongleGate(kind,statusId){
+  if(!f75Dongle||kind!=='macros') return true;
+  if(f75DongleMacroOk) return true;
+  const msg='Dongle macros are experimental and probe-gated: run the Developer-mode macro probe (End plays Caps-tap) in the Device tab and confirm it worked, or plug in USB-C. Nothing was written to the keyboard.';
+  plog('F75 dongle gate: '+msg);
+  if(statusId) $(statusId).textContent='🔒 '+msg;
+  return false; }
+async function applyF75PerKey(){
+  if(f75Dongle){
+    if(writeBusy) return false; writeBusy=true; refreshButtons();
+    plog('=== F75 MAX DONGLE PER-KEY APPLY (verified) ===');
+    try{
+      await sendF75DongleGroup(AD.perKeyReports(A.colorTablePersistent(f75Paint),5),'PER-KEY',false);
+      $('perKeyStatus').textContent='✅ Per-key colours applied over dongle.';
+      plog('=== F75 MAX DONGLE PER-KEY OK ==='); return true;
+    }catch(e){ $('perKeyStatus').textContent='❌ Dongle per-key failed — see log.'; plog('F75 dongle per-key error: '+e.message); return false; }
+    finally{ writeBusy=false; refreshButtons(); } }
+  return runF75(A.perKeyFrames(f75Paint,5),'PER-KEY','perKeyStatus'); }
 async function runF75(frames,label,statusId){
+  if(f75Dongle){ plog('F75 dongle: '+label+' via wired frames is USB-C only; dongle lighting/per-key/remap are verified, dongle macros are probe-gated, screen/system/clock stay USB-C.'); if(statusId) $(statusId).textContent='USB-C only — connect cable for this.'; return false; }
   if(!f75Device||writeBusy) return false; writeBusy=true; refreshButtons();
   plog('=== F75 MAX '+label+' START ===');
   try{ if(!f75Device.opened) await f75Device.open();
@@ -2865,8 +3274,25 @@ function loadF75All(){
     : 'No macros yet — record one in Step 1.';
   renderMacros();
 }
-async function f75WriteKeymap(statusId){
+async function f75WriteKeymap(statusId,opts){
   const s=f75State();
+  if(f75Dongle){
+    // Remap writes only the keymap layers (verified). The macro
+    // library (0x09) rides along only for macro writes after the
+    // macro probe confirms this session, or when already unlocked.
+    const withMacros=!!(opts&&opts.macros);
+    if(withMacros&&!f75DongleGate('macros',statusId)) return false;
+    if(writeBusy) return false; writeBusy=true; refreshButtons();
+    plog('=== F75 MAX DONGLE KEYMAP'+(withMacros?'+MACROS':'')+' APPLY (verified'+(withMacros?', macros probe-verified this session':'')+') ===');
+    try{
+      if(withMacros) await sendF75DongleGroup(AD.macroReports(A.macroLibraryBytes(s.macros)),'MACROS',false);
+      await sendF75DongleGroup(AD.keymapLayerReports('base',A.layerTable(s.base)),'KEYMAP BASE',false);
+      await sendF75DongleGroup(AD.keymapLayerReports('fn',A.layerTable(s.fn)),'KEYMAP FN',false);
+      if(statusId) $(statusId).textContent='✅ Done.';
+      plog('=== F75 MAX DONGLE KEYMAP'+(withMacros?'+MACROS':'')+' OK ==='); return true;
+    }catch(e){ if(statusId) $(statusId).textContent='❌ Failed — see log.';
+      plog('F75 dongle keymap error: '+e.message); return false; }
+    finally{ writeBusy=false; refreshButtons(); } }
   return runF75(A.keymapFrames(s.macros,s.base,s.fn),'KEYMAP+MACROS',statusId); }
 // F75 macro save: reuse recorder; events -> documented macro buffer via keymap write
 async function f75SaveMacro(slot,events,name){
@@ -2877,8 +3303,10 @@ async function f75SaveMacro(slot,events,name){
   const s=f75State(); while(s.macros.length<=slot) s.macros.push({name:'Macro '+(s.macros.length),events:[]});
   s.macros[slot]={name:name||('Macro '+slot),events:ev}; f75Save(s);
   $('macroBindSlot').textContent=String(slot);
-  const ok=await f75WriteKeymap(null);
-  $('macroStatus').textContent=ok?'✅ Macro '+slot+' saved — bind it in Keys.':'❌ Macro save failed — see log.';
+  const ok=await f75WriteKeymap('macroStatus',{macros:true});
+  if(ok) $('macroStatus').textContent='✅ Macro '+slot+' saved — bind it in Keys.';
+  else if(!(f75Dongle&&!f75DongleMacroOk)) $('macroStatus').textContent='❌ Macro save failed — see log.';
+  // gated dongle: gate message already shown; macro stays saved in app
   renderMacros(); refreshButtons();
   return ok; }
 // F75 screen upload + clock
@@ -2946,5 +3374,5 @@ async function f75UploadScreen(rawFrames,delayMs,label){
   renderProbe();
   renderProfiles();
   refreshButtons();
-  plog('AK820 Configurator v3.4.1 ready. Design per-key art any time; connect the keyboard to apply.');
+  plog('KeyForge Configurator v1.0.0 ready. Design per-key art any time; connect the keyboard to apply.');
 })();

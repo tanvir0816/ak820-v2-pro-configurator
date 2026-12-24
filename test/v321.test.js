@@ -9,5 +9,5 @@ test('v321 brightness 0 sends off frame, effect remembered by caller state',()=>
  const app=fs.readFileSync('renderer/app.js','utf8');
  assert.match(app,/\$\('brightness'\)\.max=5/); assert.match(app,/'Off'/);
  assert.match(app,/brightness:Math\.max\(0,Math\.min\(5/);
- assert.strictEqual(JSON.parse(fs.readFileSync('package.json','utf8')).version,'3.4.1');
+ assert.strictEqual(JSON.parse(fs.readFileSync('package.json','utf8')).version,'1.0.0');
 });

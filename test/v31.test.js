@@ -70,5 +70,5 @@ test('v31: app wires auto-detection + dev-only probe, no F75 write path', () => 
   assert.match(app, /productId: 0x800a, usagePage: 0xff13/);
   assert.match(html, /id="f75Probe"/);
   assert.match(html, /aula-ff13\.js/);
-  assert.strictEqual(JSON.parse(read('package.json')).version, '3.4.1');
+  assert.strictEqual(JSON.parse(read('package.json')).version, '1.0.0');
 });

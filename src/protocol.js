@@ -986,6 +986,44 @@ function verifyTransportWriteEcho(reply, cmd, addr, data, transport = 'wired') {
   if (!reply || reply.length !== spec.payload) return false;
   return verifyWriteEcho(reply, cmd, addr, data);
 }
+/** v1.0.0 per-key Apply frame accounting (Tanvir 2026-12-25: Aula
+ * dongle per-key fast, Ajazz late). Chunk size is NOT the problem:
+ * wired 56B / dongle 24B data is the documented payload limit
+ * (64B/32B report minus 8B AA header), comparable to Aula dongle
+ * 28B/frame. The old AK820 path was slow because gatedTableWrite
+ * re-read EVERY block for a full auto-backup (system+effect+base+
+ * Fn+per-key+macros) plus a pre-write re-read, on top of fresh
+ * read + write + read-back + effect mode switch, with 2x300ms
+ * artificial sleeps — and the visible change only lands at the
+ * final mode switch. Aula dongle sends wake+mode+21 chunks, no
+ * backup/fresh/read-back reads. New path: backup is scoped to the
+ * block being written (from the fresh read already done, +1 effect
+ * frame for the composite mode switch, reused as its known-before)
+ * and the sleeps are gone; echo-check per chunk and full read-back
+ * verification are unchanged. Counts below are exact frame counts
+ * from the chunk plans (macroBytes = backup macro read size). */
+function blockFrameCount(size, transport = 'wired') {
+  return planTransportBlockRead(0x14, size, transport).length;
+}
+function perKeyApplyFramePlan(transport = 'wired', opts = {}) {
+  const macroBytes = opts.macroBytes || 912;
+  const table = blockFrameCount(512, transport);
+  const effect = blockFrameCount(16, transport);
+  if (opts.legacy) {
+    const backup = blockFrameCount(56, transport) + effect + table * 3 +
+      blockFrameCount(macroBytes, transport);
+    const parts = { freshRead: table, fullBackup: backup, preWriteReRead: table,
+      write: table, readBack: table, effectFreshRead: effect,
+      effectWrite: effect, effectReadBack: effect };
+    return { transport, legacy: true, parts, artificialDelayMs: 600,
+      total: Object.values(parts).reduce((a, b) => a + b, 0) };
+  }
+  const parts = { freshRead: table, scopedBackupEffect: effect,
+    write: table, readBack: table, effectWrite: effect, effectReadBack: effect };
+  return { transport, legacy: false, parts, artificialDelayMs: 0,
+    total: Object.values(parts).reduce((a, b) => a + b, 0) };
+}
+
 // Back-compat wrappers (v1.1 names).
 function buildDongleReadRequest(cmd, addr, len, last) {
   return buildTransportReadRequest(cmd, addr, len, last, 'dongle');
@@ -1290,7 +1328,7 @@ function verifyProfileSwitchReply(reply, n) {
 }
 
 
-const __exports = { KNOWN_CANDIDATES, VERIFIED_WIRED, parseHexId, formatHexId, describeDevice, assertWriteAllowed, UnverifiedWriteError, writes, buildDeviceInfoRequest, parseDeviceInfoReply, toHex, READ_BLOCKS, READ_CMD_ALLOWLIST, buildReadRequest, planBlockRead, parseReadReply, parseEffect, parseKeymap, parseColorTable, parseMacroTable, EFFECT_WRITE_CMD, EFFECT_RANGES, buildEffectBytes, buildEffectWriteRequest, verifyEffectEcho, compareEffectReadback, describeEffect, WRITE_BLOCKS, WRITE_CMD_ALLOWLIST, buildWriteRequest, planBlockWrite, verifyWriteEcho, diffSlots, compareKeymapReadback, compareTableReadback, ASSIGNMENTS, MODIFIER_BITS, withModifiers, describeEntry, PROTECTED_SLOTS, assertKeymapWriteSafe, PROBE_NON_NUMPAD_USAGES, PROBE_MAX_CANDIDATES, isProbeUsage, selectProbeCandidates, buildProbeKeymap, formatProbeResult, buildColorTable, parseColorTableFull, buildClockBytes, EFFECT_NAMES, makeProfile, parseProfile, PROFILE_BLOCKS, DONGLE_CANDIDATES, buildScreenImage, buildScreenPackets, prepareScreenFrames, rgbToRgb565le, frameBlackFraction, buildCalibrationFrame, DONGLE_PROBE_VARIANTS, buildDongleProbeRequest, parseDongleProbeReply, DONGLE_PAYLOAD, DONGLE_MAX_DATA, buildDongleReadRequest, planDongleBlockRead, parseDongleReadReply, buildDongleEffectWriteRequest, verifyDongleEffectEcho, TRANSPORTS, transportSpec, assertTransportWriteAllowed, buildTransportReadRequest, planTransportBlockRead, parseTransportReadReply, buildTransportWriteRequest, planTransportBlockWrite, verifyTransportWriteEcho, planChunkAddrs, assertWriteSize, MACRO_TABLE_BYTES, MACRO_EDITOR_MAX_IMAGE, MACRO_FLAG, parseMacroImage, buildMacroImage, compareMacroReadback, textToMacroEvents, describeMacroEvents, KEY_CODE_TO_HID, keyCodeToHidUsage, recordedToMacroEvents, DIRECTION_LABELS, directionLabels, SYSTEM_OPTION_FIELDS, REPORT_RATES, parseSystemOptions, buildSystemOptionsBytes, describeSystemOptions, buildProfileSwitchRequest, verifyProfileSwitchReply };
+const __exports = { KNOWN_CANDIDATES, VERIFIED_WIRED, parseHexId, formatHexId, describeDevice, assertWriteAllowed, UnverifiedWriteError, writes, buildDeviceInfoRequest, parseDeviceInfoReply, toHex, READ_BLOCKS, READ_CMD_ALLOWLIST, buildReadRequest, planBlockRead, parseReadReply, parseEffect, parseKeymap, parseColorTable, parseMacroTable, EFFECT_WRITE_CMD, EFFECT_RANGES, buildEffectBytes, buildEffectWriteRequest, verifyEffectEcho, compareEffectReadback, describeEffect, WRITE_BLOCKS, WRITE_CMD_ALLOWLIST, buildWriteRequest, planBlockWrite, verifyWriteEcho, diffSlots, compareKeymapReadback, compareTableReadback, ASSIGNMENTS, MODIFIER_BITS, withModifiers, describeEntry, PROTECTED_SLOTS, assertKeymapWriteSafe, PROBE_NON_NUMPAD_USAGES, PROBE_MAX_CANDIDATES, isProbeUsage, selectProbeCandidates, buildProbeKeymap, formatProbeResult, buildColorTable, parseColorTableFull, buildClockBytes, EFFECT_NAMES, makeProfile, parseProfile, PROFILE_BLOCKS, DONGLE_CANDIDATES, buildScreenImage, buildScreenPackets, prepareScreenFrames, rgbToRgb565le, frameBlackFraction, buildCalibrationFrame, DONGLE_PROBE_VARIANTS, buildDongleProbeRequest, parseDongleProbeReply, DONGLE_PAYLOAD, DONGLE_MAX_DATA, buildDongleReadRequest, planDongleBlockRead, parseDongleReadReply, buildDongleEffectWriteRequest, verifyDongleEffectEcho, TRANSPORTS, transportSpec, assertTransportWriteAllowed, buildTransportReadRequest, planTransportBlockRead, parseTransportReadReply, buildTransportWriteRequest, planTransportBlockWrite, verifyTransportWriteEcho, blockFrameCount, perKeyApplyFramePlan, planChunkAddrs, assertWriteSize, MACRO_TABLE_BYTES, MACRO_EDITOR_MAX_IMAGE, MACRO_FLAG, parseMacroImage, buildMacroImage, compareMacroReadback, textToMacroEvents, describeMacroEvents, KEY_CODE_TO_HID, keyCodeToHidUsage, recordedToMacroEvents, DIRECTION_LABELS, directionLabels, SYSTEM_OPTION_FIELDS, REPORT_RATES, parseSystemOptions, buildSystemOptionsBytes, describeSystemOptions, buildProfileSwitchRequest, verifyProfileSwitchReply };
 
 if (typeof module !== 'undefined' && module.exports) module.exports = __exports;
 if (typeof window !== 'undefined') window.AK820Protocol = __exports;

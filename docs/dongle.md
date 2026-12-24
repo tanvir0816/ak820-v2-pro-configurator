@@ -159,3 +159,19 @@ the dongle; this app can.
   dongle; remap/per-key/clock over dongle use the same proven
   transport and gates but await their first per-feature hardware
   test, exactly as on wired.
+
+
+## Per-key Apply speed (v1.0.0)
+
+AK820 per-key Apply used to feel late vs Aula F75 Max dongle
+(Tanvir, 2026-12-25). Not chunk size: FF80 carries 24B data/frame
+(32B payload - 8B AA header, documented limit) vs Aula receiver
+28B/frame — comparable. The old AK820 path sent 199 dongle frames
+(92 wired): fresh read, full auto-backup re-read of every block
+including macros, pre-write re-read, write, read-back, effect
+mode switch, plus 2x300ms sleeps; visible change only at the end.
+Aula dongle sends wake + mode + 21 chunks and nothing else.
+v1.0.0 scopes the gated-write backup to the block being written
+(from the fresh read; per-key adds the 16B effect block, reused
+for the mode switch), drops the re-read and sleeps, and keeps
+per-chunk echo-check + full read-back: 69 dongle frames (33 wired).

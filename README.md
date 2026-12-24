@@ -17,7 +17,11 @@ and configure.
 ![KeyForge Configurator](docs/screenshot.png)
 -->
 
-## Features (v3.4.1 — final universal build)
+## Features (v1.0.0 — first KeyForge release)
+
+> **KeyForge Configurator 1.0.0** is the first release under the
+> KeyForge name (formerly AK820 Configurator 3.x). Versioning restarts
+> at 1.0.0 for the universal configurator.
 
 - **Universal configurator** — keyboards are recognised automatically
   by USB identity (VID/PID/usage page) against a profile registry
@@ -29,11 +33,13 @@ and configure.
   keyboard gets read-only discovery (identity + usage pages + a
   shareable report) and **no writes** — never guessed commands.
   See `docs/universal.md`.
-- **Aula F75 Max (v3.1–v3.4.1)** — auto-detected (`0C45:800A`, FF13
-  command + FF68 screen), hardware-verified on the author's unit:
-  lighting (20 effects, brightness 0 = Off), per-key RGB, remap
-  (base/Fn), macros (100 slots, record/bind/playback), screen GIF +
-  clock sync, system sleep/response/Fn switch. **Win lock is Fn+Win
+- **Aula F75 Max** — auto-detected (`0C45:800A`, FF13
+  command + FF68 screen; 2.4GHz dongle `05AC:024F`, FF60),
+  hardware-verified on the author's unit: lighting (20 effects,
+  brightness 0 = Off), per-key RGB and remap (base/Fn) wired AND
+  over the dongle, macros (100 slots, record/bind/playback) wired
+  (dongle macros experimental, Developer-mode probe), screen GIF +
+  clock sync and system sleep/response/Fn switch USB-C only. **Win lock is Fn+Win
   on the keyboard**: both documented host lock paths ACK but do not
   lock on the test unit, so no lock controls are shown for this model
   (firmware limitation, closed 2026-12-25). See `docs/aula-f75-max.md`.
@@ -179,7 +185,7 @@ slot inferred) and baked into v2.1.0. Dongle remap, lighting and per-key design 
 ## Install
 
 ### From Releases (Windows)
-Download the installer (`AK820-Configurator-3.4.1-x64.exe`) or the portable
+Download the installer (`KeyForge-Configurator-1.0.0-x64.exe`) or the portable
 exe from the GitHub Releases page, run it, plug in the keyboard via USB-C
 (or the 2.4GHz dongle), close the official web driver, and click
 **Connect keyboard**.
@@ -213,6 +219,7 @@ waking before writing. (Screen image/GIF needs USB-C.)
 | 2.4GHz dongle "HS USB Dongle" | `0C45:FEFC` | ✅ Full config proven (reads + lighting write); screen upload wired-only |
 | Bluetooth | — | ❌ Config interface not exposed |
 | Aula F75 Max (USB wired) | `0C45:800A` | ✅ Verified (lighting, per-key, remap, macros, screen/GIF, clock, sleep/response/Fn; Win lock Fn+Win only) |
+| Aula F75 Max (2.4GHz dongle) | `05AC:024F` | ✅ Lighting + battery + per-key + remap verified; macros experimental probe-gated; screen/system/clock USB-C only |
 | AK820 Pro / MAX (older) | `0C45:8009` etc. | ❌ Different protocol family |
 | Unknown keyboards | — | 🔍 Read-only discovery, no writes |
 

@@ -9,7 +9,7 @@ test('v3.3.3 confirm policy identical: normal applies none, destructive single',
  assert.doesNotMatch(app,/applyPerKeyCanvas\(!developerMode\)/);
  assert.doesNotMatch(app,/developerMode && !window\.confirm/);
  // Composite per-key: inner mode switch never asks a second OK.
- assert.match(app,/softReadback: true, skipConfirm: true \}\); \/\/ composite: never a second OK/);
+ assert.match(app,/softReadback: true, skipConfirm: true, knownBefore: effectBefore \}\); \/\/ composite: never a second OK/);
  // Profile apply: one destructive confirm, inner blocks skip.
  assert.match(app,/confirmDestructive\(applyMsg\)/);
  assert.match(app,/label, skipBackup: true, skipConfirm: true, sizeOverride/);
@@ -37,5 +37,5 @@ test('v3.3.3 F75 heart/flag centred on key area (screen beside F12)',()=>{
  assert.deepStrictEqual(heartF.f12,[0,0,0],'heart no longer stretches to F12/screen side');
  assert.deepStrictEqual(heartF.enter,[0,0,0]);
  assert.strictEqual(Object.values(A.flagPaint()).filter(c=>c[0]===0xf4).length,12);
- assert.strictEqual(JSON.parse(fs.readFileSync('package.json','utf8')).version,'3.4.1');
+ assert.strictEqual(JSON.parse(fs.readFileSync('package.json','utf8')).version,'1.0.0');
 });
