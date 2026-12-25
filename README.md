@@ -246,5 +246,11 @@ Protocol knowledge stands on community reverse-engineering:
 [OpenKey](https://github.com/BakulBd/OpenKey) (sonix-aa55) and the
 Keymotion AA-family protocol reference.
 
+## Development disclosure
+KeyForge was built with AI-assisted development. The project direction,
+protocol discovery, hardware testing, and verification on real Ajazz AK820
+V2 Pro and Aula F75 Max units were done by the maintainer; AI tools helped
+write and iterate on the code.
+
 ## License
 [MIT](LICENSE)
